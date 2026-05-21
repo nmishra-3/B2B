@@ -1,0 +1,29 @@
+# Build output
+/target/
+*.jar
+*.war
+
+# IDE
+.idea/
+.vscode/
+*.iml
+.classpath
+.project
+.settings/
+
+# Local PingGateway runtime
+*.pid
+ig.log*
+ig-audit*.json
+
+# Keys and secrets - NEVER commit
+*.pem
+*.jks
+*.p12
+*.key
+gateway_priv*
+gateway_pub*
+
+# OS
+.DS_Store
+Thumbs.db

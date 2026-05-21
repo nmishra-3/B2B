@@ -1,20 +1,25 @@
-# Introduction 
-TODO: Give a short introduction of your project. Let this section explain the objectives or the motivation behind this project. 
+# smbcapac-b2b-pinggw-config
 
-# Getting Started
-TODO: Guide users through getting your code up and running on their own system. In this section you can talk about:
-1.	Installation process
-2.	Software dependencies
-3.	Latest releases
-4.	API references
+PingGateway extension and route configuration for the SMBC APAC B2B banking API workstream.
 
-# Build and Test
-TODO: Describe and show how to build your code and run the tests. 
+## Scope
 
-# Contribute
-TODO: Explain how other users and developers can contribute to make your code better. 
+This repo contains the Java extension code (Maven) and route configs.
 
-If you want to learn more about creating good readme files then refer the following [guidelines](https://docs.microsoft.com/en-us/azure/devops/repos/git/create-a-readme?view=azure-devops). You can also seek inspiration from the below readme files:
-- [ASP.NET Core](https://github.com/aspnet/Home)
-- [Visual Studio Code](https://github.com/Microsoft/vscode)
-- [Chakra Core](https://github.com/Microsoft/ChakraCore)
+## What's in here
+
+- `src/main/java/com/smbc/apac/b2b/gateway/` - Java extension
+- `src/main/resources/routes/` - 3 route JSONs (token, introspect, jwks)
+- `src/test/java/` - JUnit5 tests
+- `pom.xml` - Maven build, PingGateway deps declared as `provided`
+
+## Build
+
+```
+mvn clean package
+```
+
+Produces a shaded JAR with Nimbus JOSE+JWT bundled and relocated.
+
+
+Feature branches off `develop`. PRs into `develop` require peer review.
