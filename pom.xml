@@ -13,20 +13,17 @@
     <name>SMBC APAC B2B Open Banking — PingGateway Extensions</name>
 
     <properties>
-        <maven.compiler.source>11</maven.compiler.source>
-        <maven.compiler.target>11</maven.compiler.target>
+      
+        <maven.compiler.release>25</maven.compiler.release>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
 
-      
         <pinggateway.version>2026.3.0</pinggateway.version>
-        <nimbus-jose-jwt.version>9.37.3</nimbus-jose-jwt.version>
-        <junit.version>5.10.1</junit.version>
-        <mockito.version>5.7.0</mockito.version>
+       
+        <nimbus-jose-jwt.version>9.37.4</nimbus-jose-jwt.version>
     </properties>
 
     <dependencies>
 
-     
         <dependency>
             <groupId>org.forgerock.openig</groupId>
             <artifactId>openig-core</artifactId>
@@ -53,14 +50,12 @@
             <optional>true</optional>
         </dependency>
 
-       
         <dependency>
             <groupId>com.nimbusds</groupId>
             <artifactId>nimbus-jose-jwt</artifactId>
             <version>${nimbus-jose-jwt.version}</version>
         </dependency>
 
-      
         <dependency>
             <groupId>com.fasterxml.jackson.core</groupId>
             <artifactId>jackson-databind</artifactId>
@@ -68,7 +63,6 @@
             <scope>provided</scope>
         </dependency>
 
-       
         <dependency>
             <groupId>org.slf4j</groupId>
             <artifactId>slf4j-api</artifactId>
@@ -76,7 +70,6 @@
             <scope>provided</scope>
         </dependency>
 
-        
     </dependencies>
 
     <build>
@@ -85,18 +78,17 @@
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-compiler-plugin</artifactId>
-                <version>3.11.0</version>
+                <version>3.14.0</version>
             </plugin>
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-surefire-plugin</artifactId>
-                <version>3.2.2</version>
+                <version>3.5.0</version>
             </plugin>
             <plugin>
-                <!-- Shade Nimbus JOSE into the JAR to avoid runtime classpath conflicts -->
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-shade-plugin</artifactId>
-                <version>3.5.1</version>
+                <version>3.6.2</version>
                 <executions>
                     <execution>
                         <phase>package</phase>
@@ -118,4 +110,4 @@
         </plugins>
     </build>
 
-</project>
+</project> 
