@@ -27,3 +27,9 @@ gateway_pub*
 # OS
 .DS_Store
 Thumbs.db
+ 
+# Local launch script (env-specific) 
+/start.bat 
+ 
+# Transient test logs - committed evidence goes under docs/ if at all 
+/evidence/ 

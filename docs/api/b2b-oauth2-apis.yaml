@@ -1,0 +1,767 @@
+openapi: 3.0.3
+
+info:
+  title: B2B OAuth 2.0 APIs (SMBC APAC)
+  description: |
+    OpenAPI specification for the **B2B OAuth 2.0** endpoints exposed by
+    **Ping Gateway** (custom extension layer over **Ping Advanced Identity
+    Cloud / AIC**) for the SMBC APAC B2B Open Banking integration.
+
+    ## Architecture
+
+    Ping Gateway is **not** a transparent forward proxy. It sits in front of
+    AIC and adds the following behaviours:
+
+    | Endpoint                     | What the gateway does                                                                                                     |
+    | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+    | `/oauth2/token`              | Receives `client_credentials` + `private_key_jwt`, forwards to AIC, **re-signs** the access token with the gateway's own key, strips AIC internals from the response. |
+    | `/oauth2/introspect`         | Validates the submitted JWT **locally** using the gateway's own public key. Does NOT call AIC.                            |
+    | `/oauth2/revoke`             | Forwards to AIC's revoke endpoint with path rewrite. RFC 7009 compliant.                                                  |
+    | `/oauth2/jwks`               | Publishes the **gateway's own** signing JWKS. Not AIC's keys.                                                              |
+    | `/am/json/.../OAuth2Client/` | Forwards the lookup to AIC, strips the response down to `{ "AccountNumber": "..." }`. All AIC internal fields removed.   |
+
+    ## Realm restriction
+
+    All endpoints are pinned to the **`alpha`** realm. Requests targeting any
+    other realm return HTTP 404 (no route match).
+
+    ## Token signing
+
+    Access tokens issued by `/oauth2/token` are signed by the gateway with:
+    - `alg`: `RS256`
+    - `kid`: `apac-b2b-gateway-rs256-1`
+    - Key: 3072-bit RSA
+    - `iss`: `https://idp.smbc.com` (gateway-issuer, not AIC's hostname)
+
+    Resource servers (APIM) verify these tokens against the gateway's JWKS
+    at `/oauth2/jwks`. They will NOT verify against AIC's JWKS because the
+    gateway re-signs the token.
+
+    ## APIM authentication (consumer side)
+
+    APIM is onboarded to AIC as a dedicated OAuth2 client / service account
+    to call:
+    - `/oauth2/introspect` — authenticates with `client_id` + `client_secret`
+      (HTTP Basic). AIC validates the credentials.
+    - `/am/json/.../OAuth2Client/{clientId}` — authenticates with a bearer
+      token obtained from AIC via the JWT-Bearer grant
+      (`grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer`,
+      `scope=fr:am:*`). The JWT-Bearer exchange happens **against AIC
+      directly**, not through this gateway.
+
+    > SIT server URL is pre-configured. Replace UAT and PROD placeholders
+    > with the actual Ping Gateway hostnames before use.
+  version: 1.1.0
+  license:
+    name: Proprietary – Shared under NDA. Not for public distribution.
+
+servers:
+  - url: "https://pinggateway-ciam.apps.extsitcp.southeastasia.aroapp.io"
+    description: SIT – Ping Gateway (SMBC APAC B2B)
+  - url: "https://{uat-gateway-fqdn}"
+    description: UAT – Ping Gateway (placeholder; replace before use)
+    variables:
+      uat-gateway-fqdn:
+        default: uat-gateway.placeholder.example.com
+        description: UAT Ping Gateway hostname (replace placeholder before use)
+  - url: "https://{prod-gateway-fqdn}"
+    description: PROD – Ping Gateway (placeholder; replace before use)
+    variables:
+      prod-gateway-fqdn:
+        default: prod-gateway.placeholder.example.com
+        description: Production Ping Gateway hostname (replace placeholder before use)
+
+tags:
+  - name: OAuth2 - Token
+    description: Endpoints for issuing, introspecting, and revoking OAuth 2.0 tokens.
+  - name: OAuth2 - Discovery
+    description: Public JWKS endpoint for local JWT signature verification.
+  - name: OAuth2 - Client Management
+    description: AIC realm-config admin lookup, response shaped down to the AccountNumber.
+
+paths:
+
+  # ─────────────────────────────────────────────────────────────────────
+  # 1. Token issuance
+  # ─────────────────────────────────────────────────────────────────────
+  /oauth2/token:
+    post:
+      security: []
+      tags:
+        - OAuth2 - Token
+      summary: Issue Access Token (Client Credentials with private_key_jwt)
+      operationId: issueAccessToken
+      description: |
+        Issues an OAuth 2.0 access token to the external banking client.
+
+        Authentication: **`private_key_jwt`** (RFC 7523 §2.2). The client
+        signs a JWT assertion with its private key; AIC verifies against
+        the public JWKS registered for the client.
+
+        The gateway:
+        1. Forwards the request to AIC.
+        2. Receives AIC's issued token.
+        3. **Re-signs** the access token using the gateway's own RSA-3072
+           private key (`kid: apac-b2b-gateway-rs256-1`, `alg: RS256`).
+        4. Strips AIC internal claims and headers before returning to the
+           caller.
+
+        Only `grant_type=client_credentials` is supported on this endpoint.
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/TokenRequest'
+            examples:
+              clientCredentialsPrivateKeyJwt:
+                summary: Client Credentials with private_key_jwt (PS256 or RS256)
+                value:
+                  grant_type: client_credentials
+                  client_id: ExternalBankingClient
+                  client_assertion_type: urn:ietf:params:oauth:client-assertion-type:jwt-bearer
+                  client_assertion: eyJ0eXAiOiJKV1QiLCJhbGciOiJQUzI1NiIsImtpZCI6ImV4dC1jbGllbnQta2lkIn0.eyJpc3MiOiJFeHRlcm5hbEJhbmtpbmdDbGllbnQifQ.signature
+                  scope: payment-services
+      responses:
+        '200':
+          description: Access token issued. Token is signed by the gateway, not by AIC.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AccessTokenResponse'
+              example:
+                access_token: eyJhbGciOiJSUzI1NiIsImtpZCI6ImFwYWMtYjJiLWdhdGV3YXktcnMyNTYtMSIsInR5cCI6ImF0K2p3dCJ9.eyJpc3MiOiJodHRwczovL2lkcC5zbWJjLmNvbSIsInN1YiI6IkV4dGVybmFsQmFua2luZ0NsaWVudCJ9.signature_bytes
+                scope: payment-services
+                token_type: Bearer
+                expires_in: 3599
+        '400':
+          description: |
+            Bad Request — malformed or invalid parameters.
+
+            Common error codes:
+            - `invalid_request` — required parameter missing or malformed.
+            - `unsupported_grant_type` — grant type other than `client_credentials`.
+            - `invalid_scope` — requested scope unknown or not allowed.
+            - `invalid_grant` — assertion malformed, expired, or `aud`/`iss` mismatch.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OAuth2Error'
+              example:
+                error: invalid_request
+                error_description: "Missing parameter: grant_type"
+        '401':
+          description: |
+            Unauthorized — `client_assertion` signature does not verify
+            against the registered JWKS for the client.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OAuth2Error'
+              example:
+                error: invalid_client
+                error_description: Client authentication failed
+        '405':
+          description: Method Not Allowed — only `POST` is supported.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OAuth2Error'
+              example:
+                error: method_not_allowed
+                error_description: "HTTP method 'GET' is not supported by this resource."
+        '500':
+          description: Internal Server Error.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OAuth2Error'
+              example:
+                error: server_error
+                error_description: An internal server error occurred.
+
+  # ─────────────────────────────────────────────────────────────────────
+  # 2. Token introspection (local, no AIC call)
+  # ─────────────────────────────────────────────────────────────────────
+  /oauth2/introspect:
+    post:
+      tags:
+        - OAuth2 - Token
+      summary: Introspect Access Token (local validation)
+      operationId: introspectToken
+      description: |
+        Returns metadata about a previously issued access token per RFC 7662.
+
+        **Local validation:** the gateway validates the submitted JWT using
+        its own public key (the same key whose JWKS is published at
+        `/oauth2/jwks`). It does NOT call AIC. This means introspect works
+        even if AIC is unreachable.
+
+        **Caller authentication required:** APIM must authenticate with
+        `client_id` + `client_secret` (HTTP Basic). AIC validates the
+        credentials against APIM's registered OAuth2 client.
+
+        **Always returns HTTP 200**:
+        - Valid token → `{ "active": true, ...claims }`
+        - Invalid / expired / revoked / unknown → `{ "active": false }`
+
+        This is the RFC 7662 §2.2 contract — the gateway does NOT leak
+        whether the token existed.
+      security:
+        - BasicAuth: []
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/IntrospectTokenRequest'
+            examples:
+              introspect:
+                value:
+                  token: eyJhbGciOiJSUzI1NiIsImtpZCI6ImFwYWMtYjJiLWdhdGV3YXktcnMyNTYtMSJ9.eyJzdWIiOiJFeHRlcm5hbEJhbmtpbmdDbGllbnQifQ.signature_bytes
+                  token_type_hint: access_token
+      responses:
+        '200':
+          description: |
+            Introspection result.
+            - Valid token → `active: true` plus claims (only RFC 7662 fields, no AIC internals).
+            - Invalid / expired / revoked → `active: false`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IntrospectResponse'
+              examples:
+                activeToken:
+                  summary: Valid token
+                  value:
+                    active: true
+                    scope: payment-services
+                    client_id: ExternalBankingClient
+                    sub: ExternalBankingClient
+                    aud: https://idp.smbc.com/oauth2/introspect
+                    iss: https://idp.smbc.com
+                    token_type: Bearer
+                    exp: 1748739600
+                    iat: 1748736000
+                    jti: 882fef71-b8d3-4d57-a95f-ef3db91df8f3
+                inactiveToken:
+                  summary: Invalid / expired / revoked / unknown token
+                  value:
+                    active: false
+        '400':
+          description: Bad Request — `token` parameter missing or body malformed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OAuth2Error'
+              example:
+                error: invalid_request
+                error_description: "Missing parameter: token"
+        '401':
+          description: |
+            Unauthorized — caller's `client_id` + `client_secret` invalid or
+            absent. RFC 7662 §2.1 requires the introspect endpoint to
+            require caller authentication.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OAuth2Error'
+              example:
+                error: invalid_client
+                error_description: Client authentication failed
+        '405':
+          description: Method Not Allowed — only `POST` is supported.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OAuth2Error'
+              example:
+                error: method_not_allowed
+        '500':
+          description: Internal Server Error.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OAuth2Error'
+              example:
+                error: server_error
+
+  # ─────────────────────────────────────────────────────────────────────
+  # 3. Token revocation (RFC 7009)
+  # ─────────────────────────────────────────────────────────────────────
+  /oauth2/revoke:
+    post:
+      tags:
+        - OAuth2 - Token
+      summary: Revoke Access or Refresh Token (RFC 7009)
+      operationId: revokeToken
+      description: |
+        Revokes a previously issued token. The gateway forwards the
+        revocation request to AIC's token revocation endpoint.
+
+        **Caller authentication required.** Two alternatives, chosen by
+        the caller based on the credential type they hold:
+
+        - **`private_key_jwt`** (carried in the request body) — external
+          clients revoking tokens they own. Same auth mechanism as
+          `/oauth2/token`.
+        - **`client_secret_basic`** (HTTP Basic header) — APIM revoking
+          tokens, using its registered AIC credentials.
+
+        Per RFC 7009, the caller must authenticate with the same method
+        used at token issuance.
+
+        **Always returns HTTP 200** if the request is well-formed, whether
+        or not the token actually existed or was already invalid. This is
+        the RFC 7009 §2.2 contract — prevents token enumeration.
+
+        Response body is an empty JSON object: `{}`.
+      security:
+        - {}            # private_key_jwt carried in request body
+        - BasicAuth: [] # client_secret_basic header
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/RevokeTokenRequest'
+            examples:
+              revokeAccessToken:
+                summary: Revoke an access token (with private_key_jwt)
+                value:
+                  token: eyJhbGciOiJSUzI1NiIsImtpZCI6ImFwYWMtYjJiLWdhdGV3YXktcnMyNTYtMSJ9.eyJzdWIiOiJFeHRlcm5hbEJhbmtpbmdDbGllbnQifQ.signature_bytes
+                  token_type_hint: access_token
+                  client_id: ExternalBankingClient
+                  client_assertion_type: urn:ietf:params:oauth:client-assertion-type:jwt-bearer
+                  client_assertion: eyJhbGciOiJQUzI1NiIsImtpZCI6ImV4dC1jbGllbnQta2lkIn0.eyJpc3MiOiJFeHRlcm5hbEJhbmtpbmdDbGllbnQifQ.signature_bytes
+      responses:
+        '200':
+          description: Revocation processed (whether or not the token previously existed).
+          content:
+            application/json:
+              schema:
+                type: object
+                description: Empty JSON object.
+                example: {}
+        '400':
+          description: |
+            Bad Request.
+            - `invalid_request` — `token` parameter missing.
+            - `unsupported_token_type` — `token_type_hint` value not supported.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OAuth2Error'
+              example:
+                error: invalid_request
+                error_description: "Missing parameter: token"
+        '401':
+          description: Unauthorized — client authentication failed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OAuth2Error'
+              example:
+                error: invalid_client
+                error_description: Client authentication failed
+        '405':
+          description: Method Not Allowed — only `POST` is supported.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OAuth2Error'
+              example:
+                error: method_not_allowed
+        '500':
+          description: Internal Server Error.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OAuth2Error'
+              example:
+                error: server_error
+
+  # ─────────────────────────────────────────────────────────────────────
+  # 4. JWKS (public signing keys)
+  # ─────────────────────────────────────────────────────────────────────
+  /oauth2/jwks:
+    get:
+      security: []
+      tags:
+        - OAuth2 - Discovery
+      summary: Gateway JWKS — Public Signing Keys
+      operationId: getJwks
+      description: |
+        Returns the **gateway's own** JSON Web Key Set (JWKS) containing the
+        public keys used to sign access tokens issued by `/oauth2/token`.
+
+        **This is the gateway's keys, NOT AIC's.** Tokens issued by this
+        gateway are signed with `kid: apac-b2b-gateway-rs256-1` and will
+        NOT verify against AIC's JWKS.
+
+        APIM / resource servers should fetch this JWKS once at startup,
+        cache it, refresh on `kid` lookup miss, and use it to verify
+        access token signatures locally without per-request introspection.
+      responses:
+        '200':
+          description: JWKS document.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JWKSet'
+              example:
+                keys:
+                  - kty: RSA
+                    kid: apac-b2b-gateway-rs256-1
+                    use: sig
+                    alg: RS256
+                    n: "0vx7agoebGcQSuuPiLJXZptN9nndrQmbXEps2aiAFbWhM78LhWx4cbbfAAtVT86zwu1RK7aPFFxuhDR1L6tSoc_BJECPebWKRXjBZCiFV4n3oknjhMstn64tZ_2W-5JsGY4Hc5n9yBXArwl93lqt7_RN5w6Cf0h4QyQ5v-65YGjQR0_FDW2QvzqY368QQMicAtaSqzs8KJZgnYb9c7d0zgdAZHzu6qMQvRL5hajrn1n91CbOpbISD08qNLyrdkt-bFTWhAI4vMQFh6WeZu0fM4lFd2NcRwr3XPksINHaQ-G_xBniIqbw0Ls1jF44-csFCur-kEgU8awapJzKnqDKgw"
+                    e: AQAB
+        '500':
+          description: Internal Server Error.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OAuth2Error'
+              example:
+                error: server_error
+                error_description: An internal error occurred while retrieving the JWKS.
+
+  # ─────────────────────────────────────────────────────────────────────
+  # 5. OAuth2Client AccountNumber lookup
+  # ─────────────────────────────────────────────────────────────────────
+  /am/json/realms/root/realms/alpha/realm-config/agents/OAuth2Client/{clientId}:
+    get:
+      tags:
+        - OAuth2 - Client Management
+      summary: Get Account Number for OAuth2 Client
+      operationId: getClientAccountNumber
+      description: |
+        Returns the `AccountNumber` registered against an OAuth2 client in
+        AIC's `alpha` realm.
+
+        **Response is shaped down** — the gateway strips the AIC
+        OAuth2Client object down to a single field. AIC internal fields
+        (`coreOAuth2ClientConfig`, `advancedOAuth2ClientConfig`,
+        `customProperties`, `jwkSet`, `clientSecret`, etc.) are NEVER
+        returned to the caller.
+
+        **Realm restriction:** only `realm=alpha` is exposed. The fixed
+        path segment `/realms/root/realms/alpha/` is part of the URL. Any
+        other realm value returns HTTP 404.
+
+        **Authentication:** Bearer token obtained from AIC by APIM (or any
+        authorised caller) using the JWT-Bearer grant
+        (`grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer`,
+        `scope=fr:am:*`). This grant exchange happens against AIC directly,
+        not through this gateway.
+
+        **Accept-API-Version header:** the gateway injects
+        `Accept-API-Version: resource=1.0` on the upstream request. Callers
+        do not need to send it; if they do, it is preserved.
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: clientId
+          in: path
+          required: true
+          description: The unique identifier of the OAuth2 client in AIC.
+          schema:
+            type: string
+            example: ExternalBankingClient
+      responses:
+        '200':
+          description: |
+            Account number returned successfully. Response contains exactly
+            one field. All AIC internal fields are stripped.
+          headers:
+            Cache-Control:
+              description: Always set to prevent caching of sensitive data.
+              schema:
+                type: string
+                example: no-store
+            Pragma:
+              description: HTTP/1.0 compatibility cache directive.
+              schema:
+                type: string
+                example: no-cache
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AccountNumberResponse'
+              example:
+                AccountNumber: "12345678"
+        '401':
+          description: |
+            Unauthorized — bearer token missing, expired, malformed,
+            tampered, or self-signed. Response is sanitised — no AIC
+            internal detail leaked.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SanitisedError'
+              example:
+                error: upstream_error
+        '403':
+          description: |
+            Forbidden — bearer token's scope does not include `fr:am:*`,
+            or the service account lacks the privilege to read this client.
+            Response is sanitised.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SanitisedError'
+              example:
+                error: upstream_error
+        '404':
+          description: |
+            Not Found — either the realm path is not `alpha`, or no
+            OAuth2 client with the supplied `clientId` exists in the
+            `alpha` realm. Response is sanitised.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SanitisedError'
+              example:
+                error: upstream_error
+        '500':
+          description: Internal Server Error. Response is sanitised.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SanitisedError'
+              example:
+                error: upstream_error
+
+# ─────────────────────────────────────────────────────────────────────
+# Components — security schemes and schemas
+# ─────────────────────────────────────────────────────────────────────
+components:
+
+  securitySchemes:
+
+    BearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: |
+        Service-account access token issued by AIC via the JWT-Bearer grant
+        (RFC 7523). Used to authenticate APIM (or other authorised callers)
+        when calling the AccountNumber lookup endpoint. Token is obtained
+        directly from AIC, not through this gateway.
+
+    BasicAuth:
+      type: http
+      scheme: basic
+      description: |
+        HTTP Basic Auth carrying the caller's registered `client_id` and
+        `client_secret` (validated by AIC). Used by APIM for introspect
+        and revoke calls.
+
+  schemas:
+
+    TokenRequest:
+      type: object
+      description: |
+        Form body for the `/oauth2/token` endpoint. Only the
+        `client_credentials` grant with `private_key_jwt` client
+        authentication is supported.
+      required:
+        - grant_type
+        - client_id
+        - client_assertion_type
+        - client_assertion
+      properties:
+        grant_type:
+          type: string
+          enum: [client_credentials]
+        client_id:
+          type: string
+          description: The registered external client identifier.
+          example: ExternalBankingClient
+        client_assertion_type:
+          type: string
+          enum:
+            - urn:ietf:params:oauth:client-assertion-type:jwt-bearer
+        client_assertion:
+          type: string
+          description: |
+            Signed JWT used as the client credential. Signing algorithm
+            must match the algorithm registered against the client in AIC
+            (typically PS256 or RS256, RSA-3072 key).
+        scope:
+          type: string
+          description: Space-separated list of scopes requested.
+          example: payment-services
+
+    AccessTokenResponse:
+      type: object
+      required:
+        - access_token
+        - token_type
+        - expires_in
+      properties:
+        access_token:
+          type: string
+          description: |
+            JWT access token signed by the gateway with
+            `kid: apac-b2b-gateway-rs256-1`, `alg: RS256`. Verify against
+            the gateway's JWKS at `/oauth2/jwks`.
+        scope:
+          type: string
+        token_type:
+          type: string
+          enum: [Bearer]
+        expires_in:
+          type: integer
+          description: Lifetime in seconds.
+
+    IntrospectTokenRequest:
+      type: object
+      required:
+        - token
+      properties:
+        token:
+          type: string
+        token_type_hint:
+          type: string
+          enum: [access_token, refresh_token]
+
+    IntrospectResponse:
+      type: object
+      description: |
+        RFC 7662 introspection response. The gateway strips AIC internal
+        claims (`realm`, `authGrantId`, `auditTrackingId`, `tokenName`,
+        `auth_time`, etc.) before returning.
+      required:
+        - active
+      properties:
+        active:
+          type: boolean
+        scope:
+          type: string
+        client_id:
+          type: string
+        token_type:
+          type: string
+          example: Bearer
+        exp:
+          type: integer
+        iat:
+          type: integer
+        sub:
+          type: string
+        aud:
+          type: string
+        iss:
+          type: string
+          example: https://idp.smbc.com
+        jti:
+          type: string
+
+    RevokeTokenRequest:
+      type: object
+      required:
+        - token
+      properties:
+        token:
+          type: string
+        token_type_hint:
+          type: string
+          enum: [access_token, refresh_token]
+        client_id:
+          type: string
+        client_assertion_type:
+          type: string
+          enum:
+            - urn:ietf:params:oauth:client-assertion-type:jwt-bearer
+        client_assertion:
+          type: string
+
+    JWKSet:
+      type: object
+      description: JSON Web Key Set.
+      required:
+        - keys
+      properties:
+        keys:
+          type: array
+          items:
+            $ref: '#/components/schemas/JWK'
+
+    JWK:
+      type: object
+      description: A single JSON Web Key.
+      properties:
+        kty:
+          type: string
+          example: RSA
+        kid:
+          type: string
+          example: apac-b2b-gateway-rs256-1
+        use:
+          type: string
+          enum: [sig, enc]
+        alg:
+          type: string
+          example: RS256
+        n:
+          type: string
+          description: RSA modulus (base64url).
+        e:
+          type: string
+          description: RSA exponent (base64url).
+
+    AccountNumberResponse:
+      type: object
+      description: |
+        Shaped lookup response. Contains EXACTLY one field. All AIC internal
+        fields (`coreOAuth2ClientConfig`, `customProperties`, `jwkSet`, etc.)
+        are removed by the gateway before returning.
+      required:
+        - AccountNumber
+      properties:
+        AccountNumber:
+          type: string
+          description: The account number registered against this client in AIC.
+          example: "12345678"
+
+    OAuth2Error:
+      type: object
+      description: |
+        OAuth 2.0 error payload (RFC 6749). Used by the token, introspect,
+        revoke, and jwks endpoints.
+      required:
+        - error
+      properties:
+        error:
+          type: string
+          enum:
+            - invalid_request
+            - invalid_client
+            - invalid_grant
+            - unauthorized_client
+            - unsupported_grant_type
+            - invalid_scope
+            - unsupported_token_type
+            - method_not_allowed
+            - server_error
+            - temporarily_unavailable
+        error_description:
+          type: string
+
+    SanitisedError:
+      type: object
+      description: |
+        Sanitised error payload returned by the AccountNumber lookup
+        endpoint when the upstream AIC call fails (any 4xx or 5xx). The
+        gateway returns ONLY `{ "error": "upstream_error" }` — no AIC
+        URLs, stack traces, internal field names, or token internals leak
+        to the caller.
+      required:
+        - error
+      properties:
+        error:
+          type: string
+          enum: [upstream_error]
+          example: upstream_error

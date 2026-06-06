@@ -59,14 +59,17 @@ public final class TokenIssuanceFilter implements Filter {
         URI parsed = URI.create(Objects.requireNonNull(aicTokenUrl, "aicTokenUrl"));
         this.aicScheme = parsed.getScheme();
         this.aicHost   = parsed.getHost();
-        this.aicPort   = (parsed.getPort() == -1)
-                ? ("https".equals(parsed.getScheme()) ? 443 : 80)
-                : parsed.getPort();
         this.aicPath   = parsed.getRawPath();
 
-        boolean defaultPort = ("https".equals(aicScheme) && aicPort == 443)
-                || ("http".equals(aicScheme) && aicPort == 80);
-        this.aicHostHeader = defaultPort ? aicHost : aicHost + ":" + aicPort;
+        if (!"https".equals(this.aicScheme)) {
+            throw new IllegalArgumentException("AIC token URL must use https: " + aicTokenUrl);
+        }
+        if (this.aicHost == null || this.aicHost.isEmpty()) {
+            throw new IllegalArgumentException("AIC token URL missing host: " + aicTokenUrl);
+        }
+
+        this.aicPort       = 443;
+        this.aicHostHeader = this.aicHost;
 
         LOGGER.info("TokenIssuanceFilter v2.0 initialised: scheme={} host={} port={} path={} hostHeader={}",
                 aicScheme, aicHost, aicPort, aicPath, aicHostHeader);
@@ -190,7 +193,6 @@ public final class TokenIssuanceFilter implements Filter {
             return error(MaskedError.SERVER_ERROR);
         }
 
- 
         JWTClaimsSet finalClaims = sanitizer.sanitize(original);
 
         String reSignedJwt;
