@@ -11,19 +11,42 @@
     <packaging>jar</packaging>
 
     <name>SMBC APAC B2B Open Banking — PingGateway Extensions</name>
+    <description>
+        Custom PingGateway extensions for the SMBC APAC B2B Open Banking
+        integration: token re-signing, local introspection, gateway-owned
+        JWKS, response shaping for the AccountNumber lookup, and token
+        revocation passthrough.
+    </description>
 
     <properties>
-      
+        <!-- JDK 25 (LTS) — aligned with the ARO PingGateway runtime -->
         <maven.compiler.release>25</maven.compiler.release>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
 
+        <!-- PingGateway / AIC platform -->
         <pinggateway.version>2026.3.0</pinggateway.version>
-       
+
+        <!-- Nimbus JOSE+JWT 9.37.4 patches CVE-2025-53864 (PINGGW-003) -->
         <nimbus-jose-jwt.version>9.37.4</nimbus-jose-jwt.version>
+        <jackson.version>2.16.0</jackson.version>
+        <slf4j.version>2.0.9</slf4j.version>
+
+        <!-- Test framework versions (JDK 25-compatible) -->
+        <junit-jupiter.version>5.11.4</junit-jupiter.version>
+        <assertj.version>3.26.3</assertj.version>
+
+        <!-- Maven plugin versions (JDK 25-aware) -->
+        <maven-compiler-plugin.version>3.14.0</maven-compiler-plugin.version>
+        <maven-surefire-plugin.version>3.5.0</maven-surefire-plugin.version>
+        <maven-failsafe-plugin.version>3.5.0</maven-failsafe-plugin.version>
+        <maven-shade-plugin.version>3.6.2</maven-shade-plugin.version>
     </properties>
 
     <dependencies>
 
+        <!-- ============================================================ -->
+        <!-- PingGateway runtime (provided by the gateway at runtime)     -->
+        <!-- ============================================================ -->
         <dependency>
             <groupId>org.forgerock.openig</groupId>
             <artifactId>openig-core</artifactId>
@@ -50,45 +73,125 @@
             <optional>true</optional>
         </dependency>
 
+        <!-- ============================================================ -->
+        <!-- JOSE / JWT — bundled into shaded JAR (relocated)             -->
+        <!-- ============================================================ -->
         <dependency>
             <groupId>com.nimbusds</groupId>
             <artifactId>nimbus-jose-jwt</artifactId>
             <version>${nimbus-jose-jwt.version}</version>
         </dependency>
 
+        <!-- ============================================================ -->
+        <!-- Provided libs already on the gateway classpath               -->
+        <!-- ============================================================ -->
         <dependency>
             <groupId>com.fasterxml.jackson.core</groupId>
             <artifactId>jackson-databind</artifactId>
-            <version>2.16.0</version>
+            <version>${jackson.version}</version>
             <scope>provided</scope>
         </dependency>
-
         <dependency>
             <groupId>org.slf4j</groupId>
             <artifactId>slf4j-api</artifactId>
-            <version>2.0.9</version>
+            <version>${slf4j.version}</version>
             <scope>provided</scope>
+        </dependency>
+
+        <!-- ============================================================ -->
+        <!-- Test-only dependencies (NEVER shipped in shaded JAR)         -->
+        <!-- 'test' scope keeps them off the runtime classpath,           -->
+        <!-- and the maven-shade-plugin below only bundles 'compile'      -->
+        <!-- and 'runtime' scope artifacts.                                -->
+        <!-- ============================================================ -->
+        <dependency>
+            <groupId>org.junit.jupiter</groupId>
+            <artifactId>junit-jupiter-api</artifactId>
+            <version>${junit-jupiter.version}</version>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.junit.jupiter</groupId>
+            <artifactId>junit-jupiter-engine</artifactId>
+            <version>${junit-jupiter.version}</version>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.junit.jupiter</groupId>
+            <artifactId>junit-jupiter-params</artifactId>
+            <version>${junit-jupiter.version}</version>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.assertj</groupId>
+            <artifactId>assertj-core</artifactId>
+            <version>${assertj.version}</version>
+            <scope>test</scope>
         </dependency>
 
     </dependencies>
 
     <build>
         <finalName>apac-b2b-gateway-${project.version}</finalName>
+
         <plugins>
+
+            <!-- ======================================================== -->
+            <!-- Compile to JDK 25 bytecode                               -->
+            <!-- ======================================================== -->
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-compiler-plugin</artifactId>
-                <version>3.14.0</version>
+                <version>${maven-compiler-plugin.version}</version>
+                <configuration>
+                    <release>${maven.compiler.release}</release>
+                </configuration>
             </plugin>
+
+            <!-- ======================================================== -->
+            <!-- Surefire — runs *Test.java in the 'test' phase           -->
+            <!-- (unit tests, fast, no network)                           -->
+            <!-- ======================================================== -->
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-surefire-plugin</artifactId>
-                <version>3.5.0</version>
+                <version>${maven-surefire-plugin.version}</version>
             </plugin>
+
+            <!-- ======================================================== -->
+            <!-- Failsafe — runs *IT.java in the 'integration-test' phase -->
+            <!-- (integration tests, may hit live gateway + AIC).         -->
+            <!-- Triggered by 'mvn verify' but NOT by 'mvn test', so      -->
+            <!-- unit-only builds stay fast.                              -->
+            <!-- ======================================================== -->
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-failsafe-plugin</artifactId>
+                <version>${maven-failsafe-plugin.version}</version>
+                <configuration>
+                    <includes>
+                        <include>**/*IT.java</include>
+                    </includes>
+                </configuration>
+                <executions>
+                    <execution>
+                        <goals>
+                            <goal>integration-test</goal>
+                            <goal>verify</goal>
+                        </goals>
+                    </execution>
+                </executions>
+            </plugin>
+
+            <!-- ======================================================== -->
+            <!-- Shade — bundle Nimbus into the gateway JAR, relocated    -->
+            <!-- to avoid clashing with any Nimbus the gateway itself     -->
+            <!-- might load.                                              -->
+            <!-- ======================================================== -->
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-shade-plugin</artifactId>
-                <version>3.6.2</version>
+                <version>${maven-shade-plugin.version}</version>
                 <executions>
                     <execution>
                         <phase>package</phase>
@@ -107,7 +210,8 @@
                     </execution>
                 </executions>
             </plugin>
+
         </plugins>
     </build>
 
-</project> 
+</project>

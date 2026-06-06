@@ -1,0 +1,46 @@
+{
+  "name": "apac-b2b-revoke-route",
+  "comment": "Token revocation endpoint per RFC 7009. Caller (typically the original client that obtained the token) presents the token to be revoked plus its own credentials. Gateway forwards the request to AIC's revoke endpoint. AIC validates the caller (via the same auth method used at token issuance - private_key_jwt for ExternalBankingClient) and revokes the token if authorised. RFC 7009 requires HTTP 200 on success OR if the token is already invalid - AIC does NOT leak whether the token previously existed.",
+  "baseURI": "&{apac.b2b.aic.adminBaseUri}",
+"condition": "${request.method == 'POST' and request.uri.path == '/oauth2/alpha/revoke'}",
+  "heap": [
+    {
+      "name": "RevokeUriRewriteFilter",
+      "type": "UriPathRewriteFilter",
+      "config": {
+        "mappings": {
+          "/oauth2/alpha/revoke": "/am/oauth2/realms/root/realms/alpha/token/revoke"
+        },
+        "failureHandler": {
+          "type": "StaticResponseHandler",
+          "config": {
+            "status": 502,
+            "headers": { "Content-Type": ["application/json"] },
+            "entity": "{\"error\":\"upstream_error\"}"
+          }
+        }
+      }
+    },
+    {
+      "name": "RevokeHeaderFilter",
+      "type": "HeaderFilter",
+      "config": {
+        "messageType": "REQUEST",
+        "remove": [ "Host" ],
+        "add": {
+          "Accept-API-Version": [ "resource=2.0, protocol=1.0" ]
+        }
+      }
+    }
+  ],
+  "handler": {
+    "type": "Chain",
+    "config": {
+      "filters": [
+        "RevokeUriRewriteFilter",
+        "RevokeHeaderFilter"
+      ],
+      "handler": "ReverseProxyHandler"
+    }
+  }
+}

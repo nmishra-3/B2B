@@ -19,24 +19,7 @@ import org.forgerock.util.promise.Promise;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-/**
- * Filter that fronts AIC's OAuth2 Client admin endpoint and reshapes the
- * response so that only the AccountNumber custom property leaves the gateway.
- *
- * Pre-forward request handling:
- *   - Strips inbound Host header (was "localhost:8080" from the caller).
- *     AIC routes requests to tenants based on Host - the wrong Host causes
- *     a "Realm not found" 400 from AIC. PingGateway's ReverseProxyHandler
- *     will set Host correctly from baseURI when the inbound header is absent.
- *   - Injects Accept-API-Version: resource=1.0 if absent (AIC CREST contract).
- *
- * Response handling:
- *   - On 2xx: walks advancedOAuth2ClientConfig.customProperties.value[]
- *     looking for "AccountNumber : VALUE" (whitespace-tolerant) and returns
- *     {"AccountNumber":"VALUE"}. Everything else from AIC is dropped.
- *   - On non-2xx: status preserved, body replaced with {"error":"upstream_error"}.
- *   - On malformed/missing AccountNumber: appropriate error envelope.
- */
+
 public final class AccountNumberFilter implements Filter {
 
     private static final Logger LOG = LoggerFactory.getLogger(AccountNumberFilter.class);
@@ -67,12 +50,7 @@ public final class AccountNumberFilter implements Filter {
                    .then(AccountNumberFilter::shapeResponse);
     }
 
-    /**
-     * Remove the inbound Host header so PingGateway's ReverseProxyHandler will
-     * set it from the upstream baseURI. Without this, AIC sees Host:localhost
-     * (or whatever the gateway was called on) and returns "Realm not found"
-     * because it routes tenants by Host.
-     */
+    
     private static void stripInboundHostHeader(final Request request) {
         final Headers headers = request.getHeaders();
         if (headers.get(HOST_HEADER) != null) {

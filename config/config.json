@@ -1,6 +1,4 @@
 {
-  "_comment_top": "SMBC APAC B2B Open Banking Gateway. CANONICAL CONFIG - this is the single template. Per-environment values are overridden by the platform team via deployment (JVM -D flags, environment variables, or ConfigMap substitution). Do NOT commit environment-specific values into this file.",
-
   "heap": [
     { "name": "SystemAndEnvSecretStore-1", "type": "SystemAndEnvSecretStore" },
     {
@@ -15,28 +13,35 @@
   "properties": {
     "apac": {
       "b2b": {
-        "_comment_gateway": "Gateway signing identity. Per-env: kid, issuer, key paths.",
         "gateway": {
-          "kid":    "&{apac.b2b.gateway.kid|apac-b2b-gateway-rs256-1}",
-          "issuer": "&{apac.b2b.gateway.issuer|https://idp.smbc.com}",
+          "kid":    "apac-b2b-gateway-rs256-1",
+          "issuer": "https://idp.smbc.com",
           "key": {
-            "priv": "&{apac.b2b.gateway.key.priv|/var/openig/secrets/gateway_priv.pem}",
-            "pub":  "&{apac.b2b.gateway.key.pub|/var/openig/secrets/gateway_pub.pem}"
+            "priv": "&{OPENIG_SECRETS_DIR|/var/openig/secrets}/gateway_priv.pem",
+            "pub":  "&{OPENIG_SECRETS_DIR|/var/openig/secrets}/gateway_pub.pem"
           }
         },
-
-        "_comment_audience": "Audience values asserted by the gateway in issued JWTs.",
         "audience": {
-          "token":      "&{apac.b2b.audience.token|https://idp.smbc.com/oauth2/token}",
-          "introspect": "&{apac.b2b.audience.introspect|https://idp.smbc.com/oauth2/introspect}"
+          "token":      "https://idp.smbc.com/oauth2/token",
+          "introspect": "https://idp.smbc.com/oauth2/introspect"
         },
-
-        "_comment_aic": "AIC tenant endpoints. token.url is realm-scoped (used by TokenIssuanceFilter). adminBaseUri is the tenant root (used by AccountNumberFilter for OAuth2Client admin lookups).",
         "aic": {
           "token": {
-            "url": "&{apac.b2b.aic.token.url|https://CHANGE-ME.id.forgerock.io/am/oauth2/realms/root/realms/alpha/access_token}"
+            "url": "https://openam-smbc-ase1-dev.id.forgerock.io/am/oauth2/realms/root/realms/alpha/access_token"
           },
-          "adminBaseUri": "&{apac.b2b.aic.adminBaseUri|https://CHANGE-ME.id.forgerock.io}"
+          "introspect": {
+            "url": "https://openam-smbc-ase1-dev.id.forgerock.io/am/oauth2/realms/root/realms/alpha/introspect"
+          },
+          "adminBaseUri": "https://openam-smbc-ase1-dev.id.forgerock.io",
+
+          "policySetName":         "oauth2Scopes",
+          "agentId":               "ig-agent-poc",
+          "agentPasswordSecretId": "agent.secret.password",
+          "agentJourneyRealm":     "alpha",
+          "agentLoginJourney":     "Agent",
+          "policyEvalRealm":       "alpha",
+          "ssoCacheTtlSeconds":    "3000",
+          "policyCacheTtlSeconds": "3600"
         }
       }
     }

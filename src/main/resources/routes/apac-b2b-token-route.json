@@ -1,7 +1,7 @@
 {
   "name": "apac-b2b-token-route",
-  "comment": "All config from properties in config.json.",
-  "condition": "${request.uri.path == '/oauth2/token' and request.method == 'POST'}",
+  "comment": "All config from properties in config.json. URL path namespaced by realm (alpha) so realm-isolated deployments are explicit at the URL level.",
+  "condition": "${request.uri.path == '/oauth2/alpha/token' and request.method == 'POST'}",
   "heap": [
     {
       "name": "apac-b2b-key-provider",
