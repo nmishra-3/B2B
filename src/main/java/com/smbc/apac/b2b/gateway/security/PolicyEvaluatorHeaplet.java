@@ -1,6 +1,8 @@
 package com.smbc.apac.b2b.gateway.security;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.Base64;
 
 import org.forgerock.openig.heap.GenericHeaplet;
 import org.forgerock.openig.heap.HeapException;
@@ -13,28 +15,19 @@ public final class PolicyEvaluatorHeaplet extends GenericHeaplet {
         String aicBaseUrl        = config.get("aicBaseUrl").required().asString();
         String policySetName     = config.get("policySetName").required().asString();
         String agentId           = config.get("agentId").required().asString();
-        String agentPasswordEnvVar
-                                 = config.get("agentPasswordEnvVar").defaultTo("AGENT_SECRET_PASSWORD").asString();
+        String agentPasswordB64  = config.get("agentPassword").required().asString();
         String agentJourneyRealm = config.get("agentJourneyRealm").required().asString();
         String agentLoginJourney = config.get("agentLoginJourney").defaultTo("AgentLogin").asString();
         String policyEvalRealm   = config.get("policyEvalRealm").required().asString();
-        String ssoCookieNameEnvVar
-                                 = config.get("ssoCookieNameEnvVar").defaultTo("AIC_SSO_COOKIE_NAME").asString();
+        String ssoCookieNameB64  = config.get("ssoCookieName").required().asString();
 
         long ssoCacheTtlSeconds    = Long.parseLong(
                 config.get("ssoCacheTtlSeconds").defaultTo("3000").asString());
         long policyCacheTtlSeconds = Long.parseLong(
                 config.get("policyCacheTtlSeconds").defaultTo("3600").asString());
 
-        String agentPassword = System.getenv(agentPasswordEnvVar);
-        if (agentPassword == null || agentPassword.isEmpty()) {
-            throw new HeapException("env var " + agentPasswordEnvVar + " not set");
-        }
-
-        String ssoCookieName = System.getenv(ssoCookieNameEnvVar);
-        if (ssoCookieName == null || ssoCookieName.isEmpty()) {
-            throw new HeapException("env var " + ssoCookieNameEnvVar + " not set");
-        }
+        String agentPassword = decodeBase64Value(agentPasswordB64, "agentPassword");
+        String ssoCookieName = decodeBase64Value(ssoCookieNameB64, "ssoCookieName");
 
         return new PolicyEvaluator(
                 aicBaseUrl,
@@ -48,5 +41,20 @@ public final class PolicyEvaluatorHeaplet extends GenericHeaplet {
                 Duration.ofSeconds(ssoCacheTtlSeconds),
                 Duration.ofSeconds(policyCacheTtlSeconds)
         );
+    }
+
+    static String decodeBase64Value(String b64, String fieldName) throws HeapException {
+        if (b64 == null || b64.isBlank()) {
+            throw new HeapException(fieldName + " is missing");
+        }
+        try {
+            byte[] decoded = Base64.getDecoder().decode(b64);
+            if (decoded.length == 0) {
+                throw new HeapException(fieldName + " decodes to empty");
+            }
+            return new String(decoded, StandardCharsets.UTF_8);
+        } catch (IllegalArgumentException e) {
+            throw new HeapException(fieldName + " is not valid base64", e);
+        }
     }
 }

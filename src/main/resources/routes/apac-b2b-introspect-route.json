@@ -19,11 +19,11 @@
         "aicBaseUrl":            "&{apac.b2b.aic.adminBaseUri}",
         "policySetName":         "&{apac.b2b.aic.policySetName|oauth2Scopes}",
         "agentId":               "&{apac.b2b.aic.agentId}",
-        "agentPasswordEnvVar":   "&{apac.b2b.aic.agentPasswordEnvVar|AGENT_SECRET_PASSWORD}",
+        "agentPassword":         "&{apac.b2b.aic.agentPassword}",
         "agentJourneyRealm":     "&{apac.b2b.aic.agentJourneyRealm|alpha}",
         "agentLoginJourney":     "&{apac.b2b.aic.agentLoginJourney|AgentLogin}",
         "policyEvalRealm":       "&{apac.b2b.aic.policyEvalRealm|alpha}",
-        "ssoCookieNameEnvVar":   "&{apac.b2b.aic.ssoCookieNameEnvVar|AIC_SSO_COOKIE_NAME}",
+        "ssoCookieName":         "&{apac.b2b.aic.ssoCookieName}",
         "ssoCacheTtlSeconds":    "&{apac.b2b.aic.ssoCacheTtlSeconds|3000}",
         "policyCacheTtlSeconds": "&{apac.b2b.aic.policyCacheTtlSeconds|3600}"
       }
@@ -46,7 +46,7 @@
           }
         }
       ],
-      "handler": "ReverseProxyHandler"
+     "handler": { "type": "ReverseProxyHandler", "config": {} }
     }
   }
 }

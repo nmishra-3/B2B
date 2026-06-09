@@ -15,7 +15,7 @@
       "filters": [
         "apac-b2b-account-number-filter"
       ],
-      "handler": "ReverseProxyHandler"
+      "handler": { "type": "ReverseProxyHandler", "config": {} }
     }
   }
 }

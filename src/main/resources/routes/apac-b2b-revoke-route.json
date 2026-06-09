@@ -40,7 +40,7 @@
         "RevokeUriRewriteFilter",
         "RevokeHeaderFilter"
       ],
-      "handler": "ReverseProxyHandler"
+      "handler": { "type": "ReverseProxyHandler", "config": {} }
     }
   }
 }
