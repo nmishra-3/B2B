@@ -1,23 +1,23 @@
 package com.smbc.apac.b2b.gateway.filter;
-
+ 
 import java.net.URI;
 import java.text.ParseException;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
-
+ 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.nimbusds.jwt.JWTClaimsSet;
 import com.nimbusds.jwt.SignedJWT;
-
+ 
 import com.smbc.apac.b2b.gateway.error.ErrorMasker;
 import com.smbc.apac.b2b.gateway.error.ErrorMasker.MaskedError;
 import com.smbc.apac.b2b.gateway.security.ClaimsSanitizer;
 import com.smbc.apac.b2b.gateway.security.JwtSigner;
 import com.smbc.apac.b2b.gateway.security.JwtSigner.JwtSigningException;
 import com.smbc.apac.b2b.gateway.util.FormParser;
-
+ 
 import org.forgerock.http.Filter;
 import org.forgerock.http.Handler;
 import org.forgerock.http.MutableUri;
@@ -28,26 +28,26 @@ import org.forgerock.services.context.Context;
 import org.forgerock.util.promise.NeverThrowsException;
 import org.forgerock.util.promise.Promise;
 import org.forgerock.util.promise.Promises;
-
+ 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-
-
+ 
+ 
 public final class TokenIssuanceFilter implements Filter {
-
+ 
     private static final Logger LOGGER = LoggerFactory.getLogger(TokenIssuanceFilter.class);
     private static final ObjectMapper JSON = new ObjectMapper();
-
+ 
     private final Set<String> allowedAudiences;
     private final ClaimsSanitizer sanitizer;
     private final JwtSigner jwtSigner;
-
+ 
     private final String aicScheme;
     private final String aicHost;
     private final int    aicPort;
     private final String aicPath;
     private final String aicHostHeader;
-
+ 
     public TokenIssuanceFilter(Set<String> allowedAudiences,
                                ClaimsSanitizer sanitizer,
                                JwtSigner jwtSigner,
@@ -55,27 +55,28 @@ public final class TokenIssuanceFilter implements Filter {
         this.allowedAudiences = Set.copyOf(Objects.requireNonNull(allowedAudiences, "allowedAudiences"));
         this.sanitizer        = Objects.requireNonNull(sanitizer,                   "sanitizer");
         this.jwtSigner        = Objects.requireNonNull(jwtSigner,                   "jwtSigner");
-
+ 
         URI parsed = URI.create(Objects.requireNonNull(aicTokenUrl, "aicTokenUrl"));
         this.aicScheme = parsed.getScheme();
         this.aicHost   = parsed.getHost();
         this.aicPath   = parsed.getRawPath();
-
+ 
         if (!"https".equals(this.aicScheme)) {
             throw new IllegalArgumentException("AIC token URL must use https: " + aicTokenUrl);
         }
         if (this.aicHost == null || this.aicHost.isEmpty()) {
             throw new IllegalArgumentException("AIC token URL missing host: " + aicTokenUrl);
         }
-
+ 
         this.aicPort       = 443;
         this.aicHostHeader = this.aicHost;
-
-        LOGGER.info("TokenIssuanceFilter v2.0 initialised: scheme={} host={} port={} path={} hostHeader={}",
+ 
+        LOGGER.info("TokenIssuanceFilter v2.1 initialised: scheme={} host={} port={} path={} hostHeader={}",
                 aicScheme, aicHost, aicPort, aicPath, aicHostHeader);
+        LOGGER.info("Supported auth methods: private_key_jwt, client_secret_post, client_secret_basic");
         LOGGER.info("Scope mapping: delegated to AIC ESV esv.apac.b2b.scope.mappings (no gateway-side mapping)");
     }
-
+ 
     @Override
     public Promise<Response, NeverThrowsException> filter(Context context,
                                                           Request request,
@@ -88,77 +89,107 @@ public final class TokenIssuanceFilter implements Filter {
                 LOGGER.error("Cannot read request body", e);
                 return Promises.newResultPromise(error(MaskedError.INVALID_REQUEST));
             }
-
+ 
             Map<String, String> form = FormParser.parse(body);
             String clientAssertion = form.get("client_assertion");
-            if (clientAssertion == null || clientAssertion.isEmpty()) {
+            String clientSecret    = form.get("client_secret");
+ 
+            String authHeader = request.getHeaders().getFirst("Authorization");
+            boolean hasBasicAuth = authHeader != null && authHeader.startsWith("Basic ");
+ 
+            boolean hasAssertion = clientAssertion != null && !clientAssertion.isEmpty();
+            boolean hasSecret    = (clientSecret != null && !clientSecret.isEmpty()) || hasBasicAuth;
+ 
+            if (hasAssertion && hasSecret) {
+                LOGGER.warn("Rejected token request - both client_assertion and client_secret supplied");
                 return Promises.newResultPromise(error(MaskedError.INVALID_REQUEST,
-                        "Missing client_assertion parameter"));
+                        "Use only one client authentication method"));
             }
-
-            JWTClaimsSet assertionClaims;
-            try {
-                assertionClaims = SignedJWT.parse(clientAssertion).getJWTClaimsSet();
-            } catch (ParseException e) {
-                LOGGER.warn("Malformed client_assertion");
+ 
+            if (!hasAssertion && !hasSecret) {
+                LOGGER.warn("Rejected token request - no client authentication supplied");
                 return Promises.newResultPromise(error(MaskedError.INVALID_REQUEST,
-                        "Malformed client_assertion JWT"));
+                        "Missing client authentication (client_assertion or client_secret)"));
             }
-
-            String clientId = assertionClaims.getIssuer();
-            if (clientId == null) clientId = form.get("client_id");
-            List<String> auds = assertionClaims.getAudience();
-            String aud = (auds != null && !auds.isEmpty()) ? auds.get(0) : null;
-
-            LOGGER.info("Token request - client={}, aud={}", clientId, aud);
-
-            if (!allowedAudiences.contains(aud)) {
-                LOGGER.warn("Rejected token request - unknown audience: {}", aud);
-                return Promises.newResultPromise(error(MaskedError.INVALID_CLIENT));
+ 
+            String clientId;
+ 
+            if (hasAssertion) {
+                JWTClaimsSet assertionClaims;
+                try {
+                    assertionClaims = SignedJWT.parse(clientAssertion).getJWTClaimsSet();
+                } catch (ParseException e) {
+                    LOGGER.warn("Malformed client_assertion");
+                    return Promises.newResultPromise(error(MaskedError.INVALID_REQUEST,
+                            "Malformed client_assertion JWT"));
+                }
+ 
+                clientId = assertionClaims.getIssuer();
+                if (clientId == null) clientId = form.get("client_id");
+                List<String> auds = assertionClaims.getAudience();
+                String aud = (auds != null && !auds.isEmpty()) ? auds.get(0) : null;
+ 
+                LOGGER.info("Token request (private_key_jwt) - client={}, aud={}", clientId, aud);
+ 
+                if (!allowedAudiences.contains(aud)) {
+                    LOGGER.warn("Rejected token request - unknown audience: {}", aud);
+                    return Promises.newResultPromise(error(MaskedError.INVALID_CLIENT));
+                }
+ 
+                form.put("client_id", clientId);
+            } else {
+                clientId = form.get("client_id");
+                if (clientId == null || clientId.isEmpty()) {
+                    if (!hasBasicAuth) {
+                        return Promises.newResultPromise(error(MaskedError.INVALID_REQUEST,
+                                "Missing client_id"));
+                    }
+                    clientId = "<basic-auth>";
+                }
+                LOGGER.info("Token request (client_secret) - client={}", clientId);
             }
-
-            form.put("client_id", clientId);
+ 
             String newBody = FormParser.build(form);
             request.getEntity().setString(newBody);
             request.getHeaders().remove("Content-Length");
-
+ 
             MutableUri uri = request.getUri();
             uri.setScheme(aicScheme);
             uri.setHost(aicHost);
             uri.setPort(aicPort);
             uri.setRawPath(aicPath);
             uri.setRawQuery(null);
-
+ 
             request.getHeaders().remove("Host");
             request.getHeaders().add("Host", aicHostHeader);
-
+ 
             LOGGER.info("Forwarding to AIC URI={} Host={}", uri.toString(), aicHostHeader);
-
+ 
             final String capturedClientId = clientId;
-
+ 
             return next.handle(context, request).then(response -> {
                 LOGGER.info("AIC response for client={}: status={}",
                         capturedClientId, response.getStatus().getCode());
-
+ 
                 String txId = response.getHeaders().getFirst("x-forgerock-transactionid");
                 if (txId != null) {
                     LOGGER.info("AIC txId [{}]: {}", capturedClientId, txId);
                     response.getHeaders().remove("x-forgerock-transactionid");
                     response.getHeaders().add("x-request-id", txId);
                 }
-
+ 
                 if (response.getStatus().getCode() >= 400) {
                     return maskAicError(response, capturedClientId);
                 }
                 return reSignToken(response, capturedClientId);
             });
-
+ 
         } catch (Throwable t) {
             LOGGER.error("UNCAUGHT exception in filter", t);
             return Promises.newResultPromise(error(MaskedError.SERVER_ERROR));
         }
     }
-
+ 
     private Response reSignToken(Response response, String clientId) {
         String responseBody;
         try {
@@ -167,7 +198,7 @@ public final class TokenIssuanceFilter implements Filter {
             LOGGER.error("Cannot read AIC body", e);
             return error(MaskedError.SERVER_ERROR);
         }
-
+ 
         Map<String, Object> tokenResponse;
         try {
             @SuppressWarnings("unchecked")
@@ -177,14 +208,14 @@ public final class TokenIssuanceFilter implements Filter {
             LOGGER.error("AIC body not JSON: {}", responseBody, e);
             return error(MaskedError.SERVER_ERROR);
         }
-
+ 
         Object accessTokenObj = tokenResponse.get("access_token");
         if (!(accessTokenObj instanceof String)) {
             LOGGER.error("No access_token in AIC response, keys={}", tokenResponse.keySet());
             return error(MaskedError.SERVER_ERROR);
         }
         String aicJwt = (String) accessTokenObj;
-
+ 
         JWTClaimsSet original;
         try {
             original = jwtSigner.parseClaimsWithoutVerifying(aicJwt);
@@ -192,9 +223,9 @@ public final class TokenIssuanceFilter implements Filter {
             LOGGER.error("Cannot parse AIC JWT", e);
             return error(MaskedError.SERVER_ERROR);
         }
-
+ 
         JWTClaimsSet finalClaims = sanitizer.sanitize(original);
-
+ 
         String reSignedJwt;
         try {
             reSignedJwt = jwtSigner.sign(finalClaims);
@@ -204,7 +235,7 @@ public final class TokenIssuanceFilter implements Filter {
             return error(MaskedError.SERVER_ERROR);
         }
         tokenResponse.put("access_token", reSignedJwt);
-
+ 
         try {
             Response cleanResponse = new Response(Status.OK);
             cleanResponse.getHeaders().add("Content-Type", "application/json");
@@ -215,7 +246,7 @@ public final class TokenIssuanceFilter implements Filter {
             return error(MaskedError.SERVER_ERROR);
         }
     }
-
+ 
     private Response maskAicError(Response response, String clientId) {
         String body;
         try {
@@ -236,11 +267,11 @@ public final class TokenIssuanceFilter implements Filter {
             return error(MaskedError.SERVER_ERROR);
         }
     }
-
+ 
     private static Response error(MaskedError masked) {
         return error(masked, masked.description());
     }
-
+ 
     private static Response error(MaskedError masked, String description) {
         Response r = new Response(Status.valueOf(masked.status()));
         r.getHeaders().add("Content-Type", "application/json");
