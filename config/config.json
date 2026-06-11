@@ -14,8 +14,8 @@
           "kid":    "apac-b2b-gateway-rs256-1",
           "issuer": "https://idp.smbc.com",
           "key": {
-            "priv": "&{env.OPENIG_SECRETS_DIR|/var/openig/secrets}/gateway_priv.pem",
-            "pub":  "&{env.OPENIG_SECRETS_DIR|/var/openig/secrets}/gateway_pub.pem"
+            "priv": "&{env.OPENIG_SECRETS_DIR|/var/opt/pinggateway/tls}/gateway_priv.pem",
+            "pub":  "&{env.OPENIG_SECRETS_DIR|/var/opt/pinggateway/tls}/gateway_pub.pem"
           }
         },
         "_comment_audience": "Audience values asserted by the gateway in issued JWTs.",

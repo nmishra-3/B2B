@@ -33,19 +33,24 @@ public final class JwksHandler implements Handler {
 
     public JwksHandler(GatewayKeyProvider keyProvider) {
         this.keyProvider = Objects.requireNonNull(keyProvider, "keyProvider");
+        LOGGER.info("JwksHandler initialised (kid={})", keyProvider.getKid());
     }
 
     @Override
     public Promise<Response, NeverThrowsException> handle(Context context, Request request) {
+        LOGGER.info("JWKS request entry - method={} path={}",
+                request.getMethod(), request.getUri().getPath());
         try {
             String jwks = buildJwksJson();
             Response response = new Response(Status.OK);
             response.getHeaders().add("Content-Type", "application/json");
             response.getHeaders().add("Cache-Control", "public, max-age=300");
             response.getEntity().setString(jwks);
+            LOGGER.info("JWKS request served OK (kid={})", keyProvider.getKid());
             return Promises.newResultPromise(response);
         } catch (Exception e) {
-            LOGGER.error("Failed to serve JWKS", e);
+            LOGGER.error("Failed to serve JWKS (kid={}) - cause: {}",
+                    keyProvider.getKid(), e.getMessage(), e);
             Response error = new Response(Status.INTERNAL_SERVER_ERROR);
             error.getHeaders().add("Content-Type", "application/json");
             error.getEntity().setString("{\"error\":\"server_error\"}");
@@ -57,6 +62,7 @@ public final class JwksHandler implements Handler {
         if (cachedJwksJson == null) {
             synchronized (this) {
                 if (cachedJwksJson == null) {
+                    LOGGER.info("JWKS cache miss - building document (kid={})", keyProvider.getKid());
                     RSAPublicKey pub = (RSAPublicKey) keyProvider.loadPublicKey();
                     RSAKey jwk = new RSAKey.Builder(pub)
                             .keyID(keyProvider.getKid())

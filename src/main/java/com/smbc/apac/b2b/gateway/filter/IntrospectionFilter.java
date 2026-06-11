@@ -91,20 +91,22 @@ public final class IntrospectionFilter implements Filter {
         this.aicPort       = 443;
         this.aicHostHeader = this.aicHost;
 
-        LOGGER.info("IntrospectionFilter init: aic scheme={} host={} port={} path={} issuer={} skewMs={}",
-                aicScheme, aicHost, aicPort, aicPath, gatewayIssuer, CLOCK_SKEW_MS);
+        LOGGER.info("IntrospectionFilter init: aic scheme={} host={} port={} path={} issuer={} skewMs={} allowedAudiences={}",
+                aicScheme, aicHost, aicPort, aicPath, gatewayIssuer, CLOCK_SKEW_MS, allowedAudiences);
     }
 
     @Override
     public Promise<Response, NeverThrowsException> filter(final Context context,
                                                            final Request request,
                                                            final Handler next) {
+        LOGGER.info("Introspect request entry - method={} path={}",
+                request.getMethod(), request.getUri().getPath());
         try {
             final String body;
             try {
                 body = request.getEntity().getString();
             } catch (final Exception e) {
-                LOGGER.error("cannot read body", e);
+                LOGGER.error("Cannot read introspect request body", e);
                 return Promises.newResultPromise(error(MaskedError.INVALID_REQUEST));
             }
 
@@ -113,26 +115,31 @@ public final class IntrospectionFilter implements Filter {
             final String token           = form.get("token");
 
             if (clientAssertion == null || clientAssertion.isEmpty()) {
+                LOGGER.warn("Rejected introspect request - missing client_assertion parameter");
                 return Promises.newResultPromise(error(MaskedError.INVALID_REQUEST,
                         "Missing client_assertion parameter"));
             }
             if (token == null || token.isEmpty()) {
+                LOGGER.warn("Rejected introspect request - missing token parameter");
                 return Promises.newResultPromise(error(MaskedError.INVALID_REQUEST,
                         "Missing token parameter"));
             }
 
             if (!isAudienceAllowed(clientAssertion)) {
-                LOGGER.warn("rejected client_assertion, unknown audience");
+                LOGGER.warn("Rejected introspect request - client_assertion has unknown or missing audience; allowed={}",
+                        allowedAudiences);
                 return Promises.newResultPromise(error(MaskedError.INVALID_CLIENT));
             }
 
             if (isJwtToken(token)) {
+                LOGGER.info("Introspect path: local JWT validation");
                 return introspectJwtLocallyAsync(token);
             }
+            LOGGER.info("Introspect path: forward opaque token to AIC");
             return forwardOpaqueToAic(context, request, next);
 
         } catch (final Throwable t) {
-            LOGGER.error("uncaught in filter", t);
+            LOGGER.error("UNCAUGHT exception in IntrospectionFilter", t);
             return Promises.newResultPromise(error(MaskedError.SERVER_ERROR));
         }
     }
@@ -161,28 +168,36 @@ public final class IntrospectionFilter implements Filter {
         try {
             jwt = SignedJWT.parse(token);
         } catch (final ParseException e) {
+            LOGGER.warn("JWT introspect inactive - cannot parse token as JWT: {}", e.getMessage());
             return Promises.newResultPromise(inactiveResponse());
         }
 
         final JWSHeader header = jwt.getHeader();
         if (!JWSAlgorithm.RS256.equals(header.getAlgorithm())) {
+            LOGGER.warn("JWT introspect inactive - unexpected alg in header: alg={} expected=RS256",
+                    header.getAlgorithm());
             return Promises.newResultPromise(inactiveResponse());
         }
         if (!gatewayKeyProvider.getKid().equals(header.getKeyID())) {
+            LOGGER.warn("JWT introspect inactive - unknown kid: presented={} expected={}",
+                    header.getKeyID(), gatewayKeyProvider.getKid());
             return Promises.newResultPromise(inactiveResponse());
         }
 
         try {
             final PublicKey pub = gatewayKeyProvider.loadPublicKey();
             if (!(pub instanceof RSAPublicKey)) {
-                LOGGER.error("gateway public key is not RSA");
+                LOGGER.error("JWT introspect inactive - gateway public key is not RSA (type={})",
+                        pub == null ? "null" : pub.getClass().getSimpleName());
                 return Promises.newResultPromise(inactiveResponse());
             }
             if (!jwt.verify(new RSASSAVerifier((RSAPublicKey) pub))) {
+                LOGGER.warn("JWT introspect inactive - signature verification failed (kid={})",
+                        header.getKeyID());
                 return Promises.newResultPromise(inactiveResponse());
             }
         } catch (final JOSEException e) {
-            LOGGER.warn("sig verify threw", e);
+            LOGGER.warn("JWT introspect inactive - signature verification threw exception", e);
             return Promises.newResultPromise(inactiveResponse());
         }
 
@@ -190,29 +205,37 @@ public final class IntrospectionFilter implements Filter {
         try {
             claims = jwt.getJWTClaimsSet();
         } catch (final ParseException e) {
+            LOGGER.warn("JWT introspect inactive - cannot parse claims: {}", e.getMessage());
             return Promises.newResultPromise(inactiveResponse());
         }
 
         final long now = Instant.now().toEpochMilli();
         if (claims.getExpirationTime() == null
                 || claims.getExpirationTime().getTime() + CLOCK_SKEW_MS <= now) {
+            LOGGER.info("JWT introspect inactive - token expired (exp={}, now={}, skewMs={})",
+                    claims.getExpirationTime(), now, CLOCK_SKEW_MS);
             return Promises.newResultPromise(inactiveResponse());
         }
         if (claims.getNotBeforeTime() != null
                 && claims.getNotBeforeTime().getTime() - CLOCK_SKEW_MS > now) {
+            LOGGER.info("JWT introspect inactive - token not yet valid (nbf={}, now={}, skewMs={})",
+                    claims.getNotBeforeTime(), now, CLOCK_SKEW_MS);
             return Promises.newResultPromise(inactiveResponse());
         }
 
         if (gatewayIssuer != null && !gatewayIssuer.equals(claims.getIssuer())) {
+            LOGGER.warn("JWT introspect inactive - issuer mismatch: presented={} expected={}",
+                    claims.getIssuer(), gatewayIssuer);
             return Promises.newResultPromise(inactiveResponse());
         }
 
         final String sub = claims.getSubject();
         if (sub == null || sub.isEmpty()) {
-            LOGGER.warn("jwt has no sub");
+            LOGGER.warn("JWT introspect inactive - JWT has no sub claim");
             return Promises.newResultPromise(inactiveResponse());
         }
 
+        LOGGER.info("JWT introspect - signature OK, calling PolicyEvaluator for sub={}", sub);
         return responseFromFuture(
                 policyEvaluator.getApiScopesAsync(sub)
                         .thenApply(result -> buildIntrospectionResponse(claims, result)));
@@ -222,7 +245,7 @@ public final class IntrospectionFilter implements Filter {
                                                         final PolicyEvaluator.Result result) {
         if (result.status == PolicyEvaluator.Status.EVAL_ERROR
                 || result.status == PolicyEvaluator.Status.AUTH_ERROR) {
-            LOGGER.warn("policy {} sub={} -> active=false. detail={}",
+            LOGGER.warn("JWT introspect inactive - policy {} for sub={}, detail={}",
                     result.status, claims.getSubject(), result.errorDetail);
             return inactiveResponse();
         }
@@ -245,8 +268,9 @@ public final class IntrospectionFilter implements Filter {
         body.put("api_scopes", result.scopes);
         if (result.stale) {
             body.put("api_scopes_stale", true);
-            LOGGER.warn("returning stale scopes sub={}", claims.getSubject());
+            LOGGER.warn("JWT introspect - returning stale scopes for sub={}", claims.getSubject());
         }
+        LOGGER.info("JWT introspect active - sub={} scopes={}", claims.getSubject(), result.scopes);
 
         final Response r = new Response(Status.OK);
         r.getHeaders().add("Content-Type", "application/json");
@@ -255,7 +279,7 @@ public final class IntrospectionFilter implements Filter {
         try {
             r.getEntity().setString(JSON.writeValueAsString(body));
         } catch (final Exception e) {
-            LOGGER.error("serialize failed", e);
+            LOGGER.error("JWT introspect - failed to serialize response for sub={}", claims.getSubject(), e);
             return inactiveResponse();
         }
         return r;
@@ -285,19 +309,22 @@ public final class IntrospectionFilter implements Filter {
             uri.setRawPath(aicPath);
             uri.setRawQuery(null);
         } catch (final java.net.URISyntaxException e) {
-            LOGGER.error("uri rewrite failed", e);
+            LOGGER.error("Opaque introspect - URI rewrite failed", e);
             return Promises.newResultPromise(error(MaskedError.SERVER_ERROR));
         }
 
         request.getHeaders().remove("Host");
         request.getHeaders().add("Host", aicHostHeader);
 
+        LOGGER.info("Opaque introspect - forwarding to AIC URI={} Host={}", uri.toString(), aicHostHeader);
+
         return next.handle(context, request).then(response -> {
             final int status = response.getStatus().getCode();
-            LOGGER.info("aic introspect status={}", status);
+            LOGGER.info("AIC introspect response status={}", status);
 
             final String txId = response.getHeaders().getFirst("x-forgerock-transactionid");
             if (txId != null) {
+                LOGGER.info("AIC txId: {}", txId);
                 response.getHeaders().remove("x-forgerock-transactionid");
                 response.getHeaders().add("x-request-id", txId);
             }
@@ -311,8 +338,19 @@ public final class IntrospectionFilter implements Filter {
         try {
             final JWTClaimsSet claims = SignedJWT.parse(clientAssertion).getJWTClaimsSet();
             final List<String> auds = claims.getAudience();
-            return auds != null && !auds.isEmpty() && allowedAudiences.contains(auds.get(0));
+            if (auds == null || auds.isEmpty()) {
+                LOGGER.warn("Introspect audience check - client_assertion has no aud claim");
+                return false;
+            }
+            final String aud = auds.get(0);
+            final boolean ok = allowedAudiences.contains(aud);
+            if (!ok) {
+                LOGGER.warn("Introspect audience check - presented aud={} not in allowed={}",
+                        aud, allowedAudiences);
+            }
+            return ok;
         } catch (final ParseException e) {
+            LOGGER.warn("Introspect audience check - cannot parse client_assertion: {}", e.getMessage());
             return false;
         }
     }
@@ -322,7 +360,7 @@ public final class IntrospectionFilter implements Filter {
         try {
             body = upstream.getEntity().getString();
         } catch (final java.io.IOException e) {
-            LOGGER.error("read aic body failed", e);
+            LOGGER.error("Opaque introspect - failed to read AIC response body", e);
             return inactiveResponse();
         }
 
@@ -332,12 +370,13 @@ public final class IntrospectionFilter implements Filter {
             final Map<String, Object> parsed = JSON.readValue(body, Map.class);
             upstreamBody = parsed;
         } catch (final Exception e) {
-            LOGGER.error("aic body not json: {}", body, e);
+            LOGGER.error("Opaque introspect - AIC body not JSON: {}", body, e);
             return inactiveResponse();
         }
 
         final Object activeObj = upstreamBody.get("active");
         if (!(activeObj instanceof Boolean) || !((Boolean) activeObj)) {
+            LOGGER.info("Opaque introspect - AIC says token inactive");
             return inactiveResponse();
         }
 
@@ -356,9 +395,10 @@ public final class IntrospectionFilter implements Filter {
         try {
             r.getEntity().setString(JSON.writeValueAsString(safe));
         } catch (final Exception e) {
-            LOGGER.error("serialize sanitised failed", e);
+            LOGGER.error("Opaque introspect - failed to serialize sanitised response", e);
             return inactiveResponse();
         }
+        LOGGER.info("Opaque introspect active - sanitised response returned");
         return r;
     }
 
@@ -366,9 +406,9 @@ public final class IntrospectionFilter implements Filter {
         final String body;
         try {
             body = upstream.getEntity().getString();
-            LOGGER.warn("aic error status={} body={}", upstream.getStatus().getCode(), body);
+            LOGGER.warn("AIC introspect error - status={} body={}", upstream.getStatus().getCode(), body);
         } catch (final java.io.IOException e) {
-            LOGGER.error("read aic error body failed", e);
+            LOGGER.error("AIC introspect error - failed to read error body", e);
             return error(MaskedError.SERVER_ERROR);
         }
 
@@ -413,9 +453,10 @@ public final class IntrospectionFilter implements Filter {
                 org.forgerock.util.promise.PromiseImpl.create();
         future.whenComplete((value, ex) -> {
             if (ex != null) {
-                LOGGER.error("future failed", ex);
+                LOGGER.error("PolicyEvaluator future failed", ex);
                 promise.handleResult(inactiveResponse());
             } else if (value == null) {
+                LOGGER.warn("PolicyEvaluator future returned null");
                 promise.handleResult(inactiveResponse());
             } else {
                 promise.handleResult(value);

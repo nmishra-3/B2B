@@ -43,6 +43,9 @@ public final class AccountNumberFilter implements Filter {
                                                           final Request request,
                                                           final Handler next) {
 
+        LOG.info("AccountNumberFilter entry - method={} path={}",
+                 request.getMethod(), request.getUri().getPath());
+
         stripInboundHostHeader(request);
         ensureAcceptApiVersionHeader(request);
 
@@ -50,7 +53,7 @@ public final class AccountNumberFilter implements Filter {
                    .then(AccountNumberFilter::shapeResponse);
     }
 
-    
+
     private static void stripInboundHostHeader(final Request request) {
         final Headers headers = request.getHeaders();
         if (headers.get(HOST_HEADER) != null) {
@@ -69,9 +72,10 @@ public final class AccountNumberFilter implements Filter {
 
     static Response shapeResponse(final Response upstream) {
         final Status status = upstream.getStatus();
+        LOG.info("AccountNumberFilter - upstream AIC response status={}", status.getCode());
 
         if (!status.isSuccessful()) {
-            LOG.info("Upstream AIC returned non-success status {} - returning sanitised error",
+            LOG.warn("AccountNumberFilter - upstream AIC returned non-success status={}, returning sanitised error",
                      status.getCode());
             return errorResponse(status, "upstream_error");
         }
@@ -80,12 +84,12 @@ public final class AccountNumberFilter implements Filter {
         try {
             parsed = upstream.getEntity().getJson();
         } catch (IOException e) {
-            LOG.warn("Failed to parse upstream response as JSON", e);
+            LOG.warn("AccountNumberFilter - failed to parse upstream response as JSON", e);
             return errorResponse(Status.BAD_GATEWAY, "upstream_invalid_response");
         }
 
         if (!(parsed instanceof Map)) {
-            LOG.warn("Upstream response was not a JSON object (was {})",
+            LOG.warn("AccountNumberFilter - upstream response was not a JSON object (was {})",
                      parsed == null ? "null" : parsed.getClass().getSimpleName());
             return errorResponse(Status.BAD_GATEWAY, "upstream_invalid_response");
         }
@@ -96,13 +100,14 @@ public final class AccountNumberFilter implements Filter {
         final ExtractResult result = extractAccountNumber(root);
         switch (result.outcome) {
             case FOUND:
+                LOG.info("AccountNumberFilter - AccountNumber extracted successfully");
                 return okResponse(result.value);
             case MISSING:
-                LOG.info("AccountNumber not found in upstream client config");
+                LOG.warn("AccountNumberFilter - AccountNumber not found in upstream client config");
                 return errorResponse(Status.NOT_FOUND, "account_number_not_configured");
             case MALFORMED:
             default:
-                LOG.warn("AccountNumber entry present but value is empty or malformed");
+                LOG.warn("AccountNumberFilter - AccountNumber entry present but value empty or malformed");
                 return errorResponse(Status.BAD_GATEWAY, "account_number_malformed");
         }
     }
@@ -110,18 +115,21 @@ public final class AccountNumberFilter implements Filter {
     static ExtractResult extractAccountNumber(final Map<String, Object> root) {
         final Object advanced = root.get(PATH_ADVANCED);
         if (!(advanced instanceof Map)) {
+            LOG.debug("AccountNumberFilter - no advancedOAuth2ClientConfig in upstream root");
             return ExtractResult.missing();
         }
 
         @SuppressWarnings("unchecked")
         final Object customProps = ((Map<String, Object>) advanced).get(PATH_CUSTOM_PROPS);
         if (!(customProps instanceof Map)) {
+            LOG.debug("AccountNumberFilter - no customProperties under advancedOAuth2ClientConfig");
             return ExtractResult.missing();
         }
 
         @SuppressWarnings("unchecked")
         final Object values = ((Map<String, Object>) customProps).get(PATH_VALUE);
         if (!(values instanceof List)) {
+            LOG.debug("AccountNumberFilter - no value list under customProperties");
             return ExtractResult.missing();
         }
 

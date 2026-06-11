@@ -32,9 +32,11 @@ public final class GatewayKeyProvider {
         this.privateKeyPath = Objects.requireNonNull(privateKeyPath, "privateKeyPath");
         this.publicKeyPath  = Objects.requireNonNull(publicKeyPath,  "publicKeyPath");
         this.kid            = Objects.requireNonNull(kid,            "kid");
+        LOGGER.info("GatewayKeyProvider initialised - kid={} privateKeyPath={} publicKeyPath={}",
+                kid, privateKeyPath, publicKeyPath);
     }
 
-  
+
     public String getKid() {
         return kid;
     }
@@ -44,28 +46,31 @@ public final class GatewayKeyProvider {
         if (privateKey == null) {
             synchronized (this) {
                 if (privateKey == null) {
+                    LOGGER.info("Loading gateway private key from {} (kid={})", privateKeyPath, kid);
                     privateKey = readPkcs8PrivateKey(privateKeyPath);
-                    LOGGER.info("Gateway private key loaded from {} (kid={})", privateKeyPath, kid);
+                    LOGGER.info("Gateway private key loaded successfully from {} (kid={})",
+                            privateKeyPath, kid);
                 }
             }
         }
         return privateKey;
     }
 
-   
+
     public PublicKey loadPublicKey() {
         if (publicKey == null) {
             synchronized (this) {
                 if (publicKey == null) {
+                    LOGGER.info("Loading gateway public key from {} (kid={})", publicKeyPath, kid);
                     publicKey = readX509PublicKey(publicKeyPath);
-                    LOGGER.info("Gateway public key loaded from {} (kid={})", publicKeyPath, kid);
+                    LOGGER.info("Gateway public key loaded successfully from {} (kid={})",
+                            publicKeyPath, kid);
                 }
             }
         }
         return publicKey;
     }
 
-  
 
     private static PrivateKey readPkcs8PrivateKey(String path) {
         try {
@@ -75,7 +80,14 @@ public final class GatewayKeyProvider {
                     "-----END PRIVATE KEY-----");
             PKCS8EncodedKeySpec spec = new PKCS8EncodedKeySpec(der);
             return KeyFactory.getInstance("RSA").generatePrivate(spec);
-        } catch (IOException | NoSuchAlgorithmException | InvalidKeySpecException e) {
+        } catch (IOException e) {
+            LOGGER.error("Failed to read gateway private key file at path={} - cause: {} ({})",
+                    path, e.getMessage(), e.getClass().getSimpleName(), e);
+            throw new IllegalStateException(
+                    "Failed to load gateway private key from " + path, e);
+        } catch (NoSuchAlgorithmException | InvalidKeySpecException e) {
+            LOGGER.error("Failed to parse gateway private key from path={} - cause: {} ({})",
+                    path, e.getMessage(), e.getClass().getSimpleName(), e);
             throw new IllegalStateException(
                     "Failed to load gateway private key from " + path, e);
         }
@@ -89,7 +101,14 @@ public final class GatewayKeyProvider {
                     "-----END PUBLIC KEY-----");
             X509EncodedKeySpec spec = new X509EncodedKeySpec(der);
             return KeyFactory.getInstance("RSA").generatePublic(spec);
-        } catch (IOException | NoSuchAlgorithmException | InvalidKeySpecException e) {
+        } catch (IOException e) {
+            LOGGER.error("Failed to read gateway public key file at path={} - cause: {} ({})",
+                    path, e.getMessage(), e.getClass().getSimpleName(), e);
+            throw new IllegalStateException(
+                    "Failed to load gateway public key from " + path, e);
+        } catch (NoSuchAlgorithmException | InvalidKeySpecException e) {
+            LOGGER.error("Failed to parse gateway public key from path={} - cause: {} ({})",
+                    path, e.getMessage(), e.getClass().getSimpleName(), e);
             throw new IllegalStateException(
                     "Failed to load gateway public key from " + path, e);
         }
