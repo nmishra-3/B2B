@@ -14,10 +14,10 @@ info:
 
     | Endpoint                     | What the gateway does                                                                                                     |
     | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
-    | `/oauth2/token`              | Receives `client_credentials` + `private_key_jwt`, forwards to AIC, **re-signs** the access token with the gateway's own key, strips AIC internals from the response. |
-    | `/oauth2/introspect`         | Validates the submitted JWT **locally** using the gateway's own public key. Does NOT call AIC.                            |
-    | `/oauth2/revoke`             | Forwards to AIC's revoke endpoint with path rewrite. RFC 7009 compliant.                                                  |
-    | `/oauth2/jwks`               | Publishes the **gateway's own** signing JWKS. Not AIC's keys.                                                              |
+    | `/oauth2/alpha/token`        | Receives `client_credentials` with `private_key_jwt`, `client_secret_post`, or `client_secret_basic` auth, forwards to AIC, **re-signs** the access token with the gateway's own key, strips AIC internals from the response. |
+    | `/oauth2/alpha/introspect`   | Validates the submitted JWT **locally** using the gateway's own public key. Does NOT call AIC.                            |
+    | `/oauth2/alpha/revoke`       | Forwards to AIC's revoke endpoint with path rewrite. RFC 7009 compliant.                                                  |
+    | `/oauth2/alpha/jwks`         | Publishes the **gateway's own** signing JWKS. Not AIC's keys.                                                              |
     | `/am/json/.../OAuth2Client/` | Forwards the lookup to AIC, strips the response down to `{ "AccountNumber": "..." }`. All AIC internal fields removed.   |
 
     ## Realm restriction
@@ -41,8 +41,8 @@ info:
 
     APIM is onboarded to AIC as a dedicated OAuth2 client / service account
     to call:
-    - `/oauth2/introspect` — authenticates with `client_id` + `client_secret`
-      (HTTP Basic). AIC validates the credentials.
+    - `/oauth2/alpha/introspect` — authenticates with `client_assertion` JWT
+      (validated by audience claim check in the gateway).
     - `/am/json/.../OAuth2Client/{clientId}` — authenticates with a bearer
       token obtained from AIC via the JWT-Bearer grant
       (`grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer`,
@@ -51,7 +51,7 @@ info:
 
     > SIT server URL is pre-configured. Replace UAT and PROD placeholders
     > with the actual Ping Gateway hostnames before use.
-  version: 1.1.0
+  version: 1.2.0
   license:
     name: Proprietary – Shared under NDA. Not for public distribution.
 
@@ -84,26 +84,35 @@ paths:
   # ─────────────────────────────────────────────────────────────────────
   # 1. Token issuance
   # ─────────────────────────────────────────────────────────────────────
-  /oauth2/token:
+  /oauth2/alpha/token:
     post:
       security: []
       tags:
         - OAuth2 - Token
-      summary: Issue Access Token (Client Credentials with private_key_jwt)
+      summary: Issue Access Token (Client Credentials)
       operationId: issueAccessToken
       description: |
         Issues an OAuth 2.0 access token to the external banking client.
 
-        Authentication: **`private_key_jwt`** (RFC 7523 §2.2). The client
-        signs a JWT assertion with its private key; AIC verifies against
-        the public JWKS registered for the client.
+        Three client authentication methods are supported (mutually exclusive;
+        only one may be used per request):
+
+        - **`private_key_jwt`** (RFC 7523 §2.2) — client signs a JWT assertion
+          with its private key, carried in `client_assertion` form field.
+          AIC verifies against the public JWKS registered for the client.
+        - **`client_secret_post`** — `client_id` + `client_secret` supplied
+          as form body fields.
+        - **`client_secret_basic`** — `client_id` + `client_secret` supplied
+          as an HTTP Basic `Authorization` header.
 
         The gateway:
-        1. Forwards the request to AIC.
-        2. Receives AIC's issued token.
-        3. **Re-signs** the access token using the gateway's own RSA-3072
+        1. Validates the authentication method (rejects if both `client_assertion`
+           and `client_secret` are present simultaneously).
+        2. Forwards the request to AIC.
+        3. Receives AIC's issued token.
+        4. **Re-signs** the access token using the gateway's own RSA-3072
            private key (`kid: apac-b2b-gateway-rs256-1`, `alg: RS256`).
-        4. Strips AIC internal claims and headers before returning to the
+        5. Strips AIC internal claims and headers before returning to the
            caller.
 
         Only `grant_type=client_credentials` is supported on this endpoint.
@@ -121,6 +130,19 @@ paths:
                   client_id: ExternalBankingClient
                   client_assertion_type: urn:ietf:params:oauth:client-assertion-type:jwt-bearer
                   client_assertion: eyJ0eXAiOiJKV1QiLCJhbGciOiJQUzI1NiIsImtpZCI6ImV4dC1jbGllbnQta2lkIn0.eyJpc3MiOiJFeHRlcm5hbEJhbmtpbmdDbGllbnQifQ.signature
+                  scope: payment-services
+              clientCredentialsSecretPost:
+                summary: Client Credentials with client_secret_post
+                value:
+                  grant_type: client_credentials
+                  client_id: ExternalBankingClient
+                  client_secret: your-client-secret
+                  scope: payment-services
+              clientCredentialsSecretBasic:
+                summary: Client Credentials with client_secret_basic (Basic Auth header)
+                description: Set Authorization header to Basic base64(client_id:client_secret)
+                value:
+                  grant_type: client_credentials
                   scope: payment-services
       responses:
         '200':
@@ -183,7 +205,7 @@ paths:
   # ─────────────────────────────────────────────────────────────────────
   # 2. Token introspection (local, no AIC call)
   # ─────────────────────────────────────────────────────────────────────
-  /oauth2/introspect:
+  /oauth2/alpha/introspect:
     post:
       tags:
         - OAuth2 - Token
@@ -197,9 +219,10 @@ paths:
         `/oauth2/jwks`). It does NOT call AIC. This means introspect works
         even if AIC is unreachable.
 
-        **Caller authentication required:** APIM must authenticate with
-        `client_id` + `client_secret` (HTTP Basic). AIC validates the
-        credentials against APIM's registered OAuth2 client.
+        **Caller authentication required:** the caller must supply a
+        `client_assertion` JWT (signed with its private key) in the request
+        body. The gateway validates the `aud` claim against the configured
+        allowed audiences before processing the token.
 
         **Always returns HTTP 200**:
         - Valid token → `{ "active": true, ...claims }`
@@ -207,8 +230,7 @@ paths:
 
         This is the RFC 7662 §2.2 contract — the gateway does NOT leak
         whether the token existed.
-      security:
-        - BasicAuth: []
+      security: []
       requestBody:
         required: true
         content:
@@ -218,6 +240,8 @@ paths:
             examples:
               introspect:
                 value:
+                  client_assertion_type: urn:ietf:params:oauth:client-assertion-type:jwt-bearer
+                  client_assertion: eyJhbGciOiJQUzI1NiIsImtpZCI6ImNhbGxlci1raWQifQ.eyJpc3MiOiJBUElNQ2xpZW50IiwiYXVkIjoiaHR0cHM6Ly9pZHAuc21iYy5jb20vb2F1dGgyL2ludHJvc3BlY3QifQ.signature_bytes
                   token: eyJhbGciOiJSUzI1NiIsImtpZCI6ImFwYWMtYjJiLWdhdGV3YXktcnMyNTYtMSJ9.eyJzdWIiOiJFeHRlcm5hbEJhbmtpbmdDbGllbnQifQ.signature_bytes
                   token_type_hint: access_token
       responses:
@@ -244,6 +268,8 @@ paths:
                     exp: 1748739600
                     iat: 1748736000
                     jti: 882fef71-b8d3-4d57-a95f-ef3db91df8f3
+                    api_scopes:
+                      - payment-services
                 inactiveToken:
                   summary: Invalid / expired / revoked / unknown token
                   value:
@@ -259,9 +285,9 @@ paths:
                 error_description: "Missing parameter: token"
         '401':
           description: |
-            Unauthorized — caller's `client_id` + `client_secret` invalid or
-            absent. RFC 7662 §2.1 requires the introspect endpoint to
-            require caller authentication.
+            Unauthorized — `client_assertion` missing, malformed, or its
+            `aud` claim does not match an allowed audience. RFC 7662 §2.1
+            requires the introspect endpoint to require caller authentication.
           content:
             application/json:
               schema:
@@ -289,7 +315,7 @@ paths:
   # ─────────────────────────────────────────────────────────────────────
   # 3. Token revocation (RFC 7009)
   # ─────────────────────────────────────────────────────────────────────
-  /oauth2/revoke:
+  /oauth2/alpha/revoke:
     post:
       tags:
         - OAuth2 - Token
@@ -384,7 +410,7 @@ paths:
   # ─────────────────────────────────────────────────────────────────────
   # 4. JWKS (public signing keys)
   # ─────────────────────────────────────────────────────────────────────
-  /oauth2/jwks:
+  /oauth2/alpha/jwks:
     get:
       security: []
       tags:
@@ -563,32 +589,44 @@ components:
     TokenRequest:
       type: object
       description: |
-        Form body for the `/oauth2/token` endpoint. Only the
-        `client_credentials` grant with `private_key_jwt` client
-        authentication is supported.
+        Form body for the `/oauth2/alpha/token` endpoint. Only the
+        `client_credentials` grant is supported. Exactly one client
+        authentication method must be used per request: `private_key_jwt`
+        (body fields), `client_secret_post` (body fields), or
+        `client_secret_basic` (HTTP Basic `Authorization` header).
+        Supplying both `client_assertion` and `client_secret` in the same
+        request is rejected with `invalid_request`.
       required:
         - grant_type
-        - client_id
-        - client_assertion_type
-        - client_assertion
       properties:
         grant_type:
           type: string
           enum: [client_credentials]
         client_id:
           type: string
-          description: The registered external client identifier.
+          description: |
+            Required for `private_key_jwt` and `client_secret_post`.
+            Omit when using `client_secret_basic` (carried in the Basic
+            Auth header instead).
           example: ExternalBankingClient
         client_assertion_type:
           type: string
           enum:
             - urn:ietf:params:oauth:client-assertion-type:jwt-bearer
+          description: Required when using `private_key_jwt` authentication.
         client_assertion:
           type: string
           description: |
-            Signed JWT used as the client credential. Signing algorithm
-            must match the algorithm registered against the client in AIC
-            (typically PS256 or RS256, RSA-3072 key).
+            Signed JWT used as the client credential (`private_key_jwt`).
+            Signing algorithm must match the algorithm registered against
+            the client in AIC (typically PS256 or RS256, RSA-3072 key).
+            Mutually exclusive with `client_secret`.
+        client_secret:
+          type: string
+          description: |
+            Client secret (`client_secret_post`). Mutually exclusive with
+            `client_assertion`. Alternatively supply via HTTP Basic header
+            (`client_secret_basic`).
         scope:
           type: string
           description: Space-separated list of scopes requested.
@@ -619,10 +657,25 @@ components:
     IntrospectTokenRequest:
       type: object
       required:
+        - client_assertion
         - token
       properties:
+        client_assertion:
+          type: string
+          description: |
+            Signed JWT used to authenticate the caller. The gateway
+            validates the `aud` claim against the configured allowed
+            audiences (`https://idp.smbc.com/oauth2/introspect`).
+        client_assertion_type:
+          type: string
+          enum:
+            - urn:ietf:params:oauth:client-assertion-type:jwt-bearer
         token:
           type: string
+          description: |
+            The token to introspect. If it is a gateway-signed JWT
+            (three-part, `alg: RS256`, matching `kid`) it is validated
+            locally without calling AIC. Opaque tokens are forwarded to AIC.
         token_type_hint:
           type: string
           enum: [access_token, refresh_token]
@@ -658,6 +711,19 @@ components:
           example: https://idp.smbc.com
         jti:
           type: string
+        api_scopes:
+          type: array
+          items:
+            type: string
+          description: |
+            Policy-evaluated scopes for the token, populated by the gateway's
+            policy evaluator. Present on active tokens only.
+          example: ["payment-services"]
+        api_scopes_stale:
+          type: boolean
+          description: |
+            Present and `true` only when the policy evaluator returned a
+            cached/stale result. Omitted when scopes are fresh.
 
     RevokeTokenRequest:
       type: object
