@@ -1,18 +1,7 @@
 {
   "name": "apac-b2b-token-route",
-  "comment": "All config from properties in config.json. URL path namespaced by realm (alpha) so realm-isolated deployments are explicit at the URL level.",
+  "comment": "Token endpoint POST /oauth2/alpha/token. v3.0 pass-through: gateway validates client_assertion audience and forwards to AIC. AIC handles token issuance and AccMod script.",
   "condition": "${request.uri.path == '/oauth2/alpha/token' and request.method == 'POST'}",
-  "heap": [
-    {
-      "name": "apac-b2b-key-provider",
-      "type": "com.smbc.apac.b2b.gateway.security.GatewayKeyProviderHeaplet",
-      "config": {
-        "privateKeyPath": "&{apac.b2b.gateway.key.priv}",
-        "publicKeyPath":  "&{apac.b2b.gateway.key.pub}",
-        "kid":            "&{apac.b2b.gateway.kid}"
-      }
-    }
-  ],
   "handler": {
     "type": "Chain",
     "config": {
@@ -21,10 +10,10 @@
           "name": "apac-b2b-token-filter",
           "type": "com.smbc.apac.b2b.gateway.filter.TokenIssuanceFilterHeaplet",
           "config": {
-            "allowedAudiences": [ "&{apac.b2b.audience.token}" ],
-            "keyProvider":      "apac-b2b-key-provider",
-            "gatewayIssuer":    "&{apac.b2b.gateway.issuer}",
-            "aicTokenUrl":      "&{apac.b2b.aic.token.url}"
+            "allowedAudiences": [
+              "&{apac.b2b.audience.token}"
+            ],
+            "aicTokenUrl": "&{apac.b2b.aic.token.url}"
           }
         }
       ],

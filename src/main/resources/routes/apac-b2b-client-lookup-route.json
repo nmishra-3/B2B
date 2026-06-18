@@ -1,6 +1,6 @@
 {
   "name": "apac-b2b-client-lookup-route",
-  "comment": "Fronts AIC's OAuth2Client admin lookup. Forwards APIM's service-account bearer token unchanged. Response is shaped down to only the AccountNumber custom property; everything else from AIC is stripped before reaching the caller. Matches AIC's canonical path: /am/json/realms/root/realms/{realm}/realm-config/agents/OAuth2Client/{clientId}",
+  "comment": "OAuth2 client lookup GET /am/json/realms/root/realms/alpha/realm-config/agents/OAuth2Client/{clientId}. Forwards APIM service-account bearer token to AIC. Response is stripped to AccountNumber custom property only.",
   "baseURI": "&{apac.b2b.aic.adminBaseUri}",
   "condition": "${request.method == 'GET' and request.uri.path.matches('^/am/json/realms/root/realms/alpha/realm-config/agents/OAuth2Client/[^/]+$')}",
   "heap": [
@@ -15,7 +15,10 @@
       "filters": [
         "apac-b2b-account-number-filter"
       ],
-      "handler": { "type": "ReverseProxyHandler", "config": {} }
+      "handler": {
+        "type": "ReverseProxyHandler",
+        "config": {}
+      }
     }
   }
 }
