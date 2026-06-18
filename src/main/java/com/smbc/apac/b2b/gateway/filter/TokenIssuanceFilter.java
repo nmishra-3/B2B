@@ -13,9 +13,6 @@ import com.nimbusds.jwt.SignedJWT;
 
 import com.smbc.apac.b2b.gateway.error.ErrorMasker;
 import com.smbc.apac.b2b.gateway.error.ErrorMasker.MaskedError;
-import com.smbc.apac.b2b.gateway.security.ClaimsSanitizer;
-import com.smbc.apac.b2b.gateway.security.JwtSigner;
-import com.smbc.apac.b2b.gateway.security.JwtSigner.JwtSigningException;
 import com.smbc.apac.b2b.gateway.util.FormParser;
 
 import org.forgerock.http.Filter;
@@ -32,15 +29,41 @@ import org.forgerock.util.promise.Promises;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-
+/**
+ * TokenIssuanceFilter v3.0 — Pass-through mode.
+ *
+ * Architectural change from v2.x:
+ *   v2.x  Gateway received the AIC-issued JWT, sanitised claims, re-signed with
+ *         the gateway's own RSA key, returned the new JWT to the client.
+ *   v3.0  Gateway no longer re-signs. AIC is responsible for:
+ *           - Stripping vendor-specific claims (AccessTokenModification Groovy script)
+ *           - Setting the issuer URL (OAuth2 Provider Issuer config field)
+ *           - Computing api_scopes from the ESV mapping
+ *           - Signing the JWT with AIC's own key
+ *         The gateway only validates the inbound request, forwards to AIC,
+ *         masks errors, and returns AIC's response unchanged.
+ *
+ * Removed in v3.0:
+ *   - ClaimsSanitizer dependency
+ *   - JwtSigner dependency
+ *   - reSignToken() method
+ *   - Gateway-side key material requirement
+ *
+ * Retained:
+ *   - Auth method detection (private_key_jwt / client_secret_post / client_secret_basic)
+ *   - Audience validation
+ *   - client_id injection into the form body
+ *   - URI rewriting to AIC endpoint
+ *   - Host header swap
+ *   - Error masking on AIC error responses
+ *   - Comprehensive logging (PINGGW-010 logging preserved)
+ */
 public final class TokenIssuanceFilter implements Filter {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(TokenIssuanceFilter.class);
     private static final ObjectMapper JSON = new ObjectMapper();
 
     private final Set<String> allowedAudiences;
-    private final ClaimsSanitizer sanitizer;
-    private final JwtSigner jwtSigner;
 
     private final String aicScheme;
     private final String aicHost;
@@ -49,12 +72,8 @@ public final class TokenIssuanceFilter implements Filter {
     private final String aicHostHeader;
 
     public TokenIssuanceFilter(Set<String> allowedAudiences,
-                               ClaimsSanitizer sanitizer,
-                               JwtSigner jwtSigner,
                                String aicTokenUrl) {
         this.allowedAudiences = Set.copyOf(Objects.requireNonNull(allowedAudiences, "allowedAudiences"));
-        this.sanitizer        = Objects.requireNonNull(sanitizer,                   "sanitizer");
-        this.jwtSigner        = Objects.requireNonNull(jwtSigner,                   "jwtSigner");
 
         URI parsed = URI.create(Objects.requireNonNull(aicTokenUrl, "aicTokenUrl"));
         this.aicScheme = parsed.getScheme();
@@ -71,10 +90,10 @@ public final class TokenIssuanceFilter implements Filter {
         this.aicPort       = 443;
         this.aicHostHeader = this.aicHost;
 
-        LOGGER.info("TokenIssuanceFilter v2.2 initialised: scheme={} host={} port={} path={} hostHeader={} allowedAudiences={}",
+        LOGGER.info("TokenIssuanceFilter v3.0 initialised (pass-through, no re-sign): scheme={} host={} port={} path={} hostHeader={} allowedAudiences={}",
                 aicScheme, aicHost, aicPort, aicPath, aicHostHeader, allowedAudiences);
         LOGGER.info("Supported auth methods: private_key_jwt, client_secret_post, client_secret_basic");
-        LOGGER.info("Scope mapping: delegated to AIC ESV esv.apac.b2b.scope.mappings (no gateway-side mapping)");
+        LOGGER.info("Token shape: AIC issues the token; AccessTokenModification script handles claim stripping and api_scopes");
     }
 
     @Override
@@ -178,80 +197,20 @@ public final class TokenIssuanceFilter implements Filter {
                 LOGGER.info("AIC response for client={}: status={}",
                         capturedClientId, response.getStatus().getCode());
 
-                String txId = response.getHeaders().getFirst("x-forgerock-transactionid");
-                if (txId != null) {
-                    LOGGER.info("AIC txId [{}]: {}", capturedClientId, txId);
-                    response.getHeaders().remove("x-forgerock-transactionid");
-                    response.getHeaders().add("x-request-id", txId);
-                }
-
+                // Mask error responses; pass success responses through unchanged.
+                // In v2.x this is where reSignToken() would have replaced the JWT.
+                // In v3.0, AIC's response body is returned as-is.
                 if (response.getStatus().getCode() >= 400) {
                     return maskAicError(response, capturedClientId);
                 }
-                return reSignToken(response, capturedClientId);
+
+                LOGGER.info("Returning AIC response unchanged to client={} (pass-through)", capturedClientId);
+                return response;
             });
 
         } catch (Throwable t) {
             LOGGER.error("UNCAUGHT exception in TokenIssuanceFilter", t);
             return Promises.newResultPromise(error(MaskedError.SERVER_ERROR));
-        }
-    }
-
-    private Response reSignToken(Response response, String clientId) {
-        String responseBody;
-        try {
-            responseBody = response.getEntity().getString();
-        } catch (java.io.IOException e) {
-            LOGGER.error("Cannot read AIC response body for client={}", clientId, e);
-            return error(MaskedError.SERVER_ERROR);
-        }
-
-        Map<String, Object> tokenResponse;
-        try {
-            @SuppressWarnings("unchecked")
-            Map<String, Object> parsed = JSON.readValue(responseBody, Map.class);
-            tokenResponse = parsed;
-        } catch (Exception e) {
-            LOGGER.error("AIC body not JSON for client={}: {}", clientId, responseBody, e);
-            return error(MaskedError.SERVER_ERROR);
-        }
-
-        Object accessTokenObj = tokenResponse.get("access_token");
-        if (!(accessTokenObj instanceof String)) {
-            LOGGER.error("No access_token in AIC response for client={}, keys={}",
-                    clientId, tokenResponse.keySet());
-            return error(MaskedError.SERVER_ERROR);
-        }
-        String aicJwt = (String) accessTokenObj;
-
-        JWTClaimsSet original;
-        try {
-            original = jwtSigner.parseClaimsWithoutVerifying(aicJwt);
-        } catch (JwtSigningException e) {
-            LOGGER.error("Cannot parse AIC JWT for client={}", clientId, e);
-            return error(MaskedError.SERVER_ERROR);
-        }
-
-        JWTClaimsSet finalClaims = sanitizer.sanitize(original);
-
-        String reSignedJwt;
-        try {
-            reSignedJwt = jwtSigner.sign(finalClaims);
-            LOGGER.info("JWT re-signed for client={}", clientId);
-        } catch (JwtSigningException e) {
-            LOGGER.error("Signing error for client={}", clientId, e);
-            return error(MaskedError.SERVER_ERROR);
-        }
-        tokenResponse.put("access_token", reSignedJwt);
-
-        try {
-            Response cleanResponse = new Response(Status.OK);
-            cleanResponse.getHeaders().add("Content-Type", "application/json");
-            cleanResponse.getEntity().setString(JSON.writeValueAsString(tokenResponse));
-            return cleanResponse;
-        } catch (Exception e) {
-            LOGGER.error("Cannot serialize response for client={}", clientId, e);
-            return error(MaskedError.SERVER_ERROR);
         }
     }
 

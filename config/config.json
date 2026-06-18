@@ -1,29 +1,14 @@
 {
-  "_comment_top": "SMBC APAC B2B Open Banking Gateway. CANONICAL CONFIG.",
   "handler": {
     "type": "Router"
   },
-  "heap": [
-    { "name": "SystemAndEnvSecretStore-1", "type": "SystemAndEnvSecretStore" }
-  ],
   "properties": {
     "apac": {
       "b2b": {
-        "_comment_gateway": "Gateway signing identity.",
-        "gateway": {
-          "kid":    "apac-b2b-gateway-rs256-1",
-          "issuer": "https://idp.smbc.com",
-          "key": {
-            "priv": "&{env.OPENIG_SECRETS_DIR|/var/opt/pinggateway/tls}/gateway_priv.pem",
-            "pub":  "&{env.OPENIG_SECRETS_DIR|/var/opt/pinggateway/tls}/gateway_pub.pem"
-          }
-        },
-        "_comment_audience": "Audience values asserted by the gateway in issued JWTs.",
         "audience": {
           "token":      "https://idp.smbc.com/oauth2/token",
           "introspect": "https://idp.smbc.com/oauth2/introspect"
         },
-        "_comment_aic": "AIC tenant endpoints and policy-engine credentials. agentPassword and ssoCookieName are base64-encoded.",
         "aic": {
           "token": {
             "url": "https://openam-smbc-ase1-dev.id.forgerock.io/am/oauth2/realms/root/realms/alpha/access_token"
@@ -31,16 +16,10 @@
           "introspect": {
             "url": "https://openam-smbc-ase1-dev.id.forgerock.io/am/oauth2/realms/root/realms/alpha/introspect"
           },
-          "adminBaseUri":          "https://openam-smbc-ase1-dev.id.forgerock.io",
-          "policySetName":         "oauth2Scopes",
-          "agentId":               "ig-agent-poc",
-          "agentPassword":         "V2VsY29tZUAxMjM0",
-          "agentJourneyRealm":     "alpha",
-          "agentLoginJourney":     "Agent",
-          "policyEvalRealm":       "alpha",
-          "ssoCookieName":         "YmFlYmJlMmNiMmE1MTc0",
-          "ssoCacheTtlSeconds":    "3000",
-          "policyCacheTtlSeconds": "3600"
+          "jwks": {
+            "url": "https://openam-smbc-ase1-dev.id.forgerock.io/am/oauth2/realms/root/realms/alpha/connect/jwk_uri"
+          },
+          "adminBaseUri": "https://openam-smbc-ase1-dev.id.forgerock.io"
         }
       }
     }
